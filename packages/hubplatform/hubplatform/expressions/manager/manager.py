@@ -6,14 +6,20 @@ __all__ = [
     'EvaluationResult',
 ]
 
-from typing import Any, Literal, TypeAlias, overload
+from typing import Any
 from dataclasses import dataclass
 from types import MappingProxyType
-from itertools import chain
-from collections.abc import Mapping, Callable, Sequence
+from itertools import combinations
+from collections.abc import Mapping, Callable, Iterable, Sequence
+
+from eventry.asyncio import Event
+
+from hubplatform.logging.loggers import expressions as _logger
 
 from .scope import ExpressionsScope
+from ..places import ExpressionsPlace, PlaceExpressions
 from ..syntax import Call, StringWithCalls, call_decoder
+from ..traits import Trait, TraitsContainer
 from .category import (
     CategoryPath,
     ExpressionsCategoryInfo,
@@ -22,17 +28,21 @@ from .category import (
 )
 from .envelope import ExpressionEnvelope
 from ..fragments import Fragment, EvaluatedPart, fragment_to_text
+from ..providers import TraitsRouter, TraitProvider, static_shapes, collect_traits
 from ..definition import (
     Expression,
     ExpressionCallResult,
     ExpressionDefinition,
     extract_expression_definition,
 )
-from ..exceptions import ExpressionError, ExpressionExecutionError
-from ..call_context import ExpressionContext
-
-
-_ContextTree: TypeAlias = dict[type[ExpressionContext], '_ContextTree']
+from ..exceptions import (
+    ExpressionError,
+    UnknownExpressionError,
+    AmbiguousExpressionError,
+    ExpressionExecutionError,
+    ExpressionsConfigurationError,
+)
+from ..requirement import Requirement
 
 
 @dataclass(frozen=True)
@@ -80,40 +90,161 @@ class EvaluationResult:
         return self.text
 
 
-class ExpressionsManager:
-    def __init__(self, context: Mapping[str, Any]) -> None:
-        self._expressions: dict[type[ExpressionContext], dict[str, ExpressionEnvelope]] = {}
-        self._categories: dict[CategoryPath, ExpressionsCategoryInfo] = {}
+def _names(types: Iterable[type[Trait]]) -> str:
+    return ', '.join(sorted(i.__qualname__ for i in types)) or 'no traits'
 
-        self._context_type_to_id: dict[type[ExpressionContext], str] = {}
-        self._id_to_context_type: dict[str, type[ExpressionContext]] = {}
+
+class ExpressionsManager:
+    """Registers expressions, trait providers and places, resolves names and evaluates texts.
+
+    - Each expression declares a ``Requirement``: the trait types it needs. Several expressions
+      can be registered under one call key with different requirements; for a set of traits, the
+      call key refers to the most specific expression whose requirement the traits satisfy.
+      An expression that is more specific than another one with the same call key must be
+      registered with ``override=True``, and ``override=True`` without a less specific
+      expression to override is an error.
+    - Trait providers (``traits_router``) turn an event into traits.
+    - Places tell where texts are used and which events they are evaluated with. ``freeze()``
+      computes the expressions of every place from the providers' declarations and fails if a
+      call key is ambiguous in a place.
+
+    Resolution is cached per shape (the set of trait types).
+    """
+
+    MAX_OPTIONAL_TRAITS_TO_CHECK = 10
+    """``freeze()`` checks every combination of optional traits of a place event only if there
+    are at most this many optional traits; otherwise it checks only none and all of them."""
+
+    def __init__(self, context: Mapping[str, Any] | None = None) -> None:
+        self._expressions: dict[str, dict[Requirement, ExpressionEnvelope]] = {}
+        self._categories: dict[CategoryPath, ExpressionsCategoryInfo] = {}
+        self._places: dict[str, ExpressionsPlace] = {}
+        self._traits_router = TraitsRouter('expressions_traits')
 
         self._categories_tree: ExpressionsCategoryNode = ExpressionsCategoryNode()
-        self._scope_tree: ExpressionsScope = ExpressionsScope(ExpressionContext)
+        self._providers: tuple[TraitProvider, ...] = ()
+        self._scopes: dict[frozenset[type[Trait]], ExpressionsScope] = {}
+        self._place_expressions: dict[str, PlaceExpressions] = {}
 
         self._frozen = False
-        self._context = context
+        self._context: Mapping[str, Any] = context if context is not None else {}
 
     @property
     def frozen(self) -> bool:
         return self._frozen
 
-    def get(self, context: type[ExpressionContext]) -> ExpressionsScope:
-        self._check_frozen()
-        curr = self._scope_tree
-        for i in context.get_available_context_types()[1:]:
-            if i not in curr.subscopes:
-                raise ValueError(
-                    f'{context.__module__}.{context.__qualname__} does not exist in scopes tree.'
-                )
-            curr = curr.subscopes[i]
-        return curr
+    @property
+    def context(self) -> Mapping[str, Any]:
+        """Data passed by argument name to trait providers and expression renderers."""
+        return self._context
 
-    def get_by_id(self, context_id: str) -> ExpressionsScope:
+    def set_context(self, context: Mapping[str, Any]) -> None:
+        self._context = context
+
+    @property
+    def traits_router(self) -> TraitsRouter:
+        """The root router of trait providers. Attach routers of components and plugins to it."""
+        return self._traits_router
+
+    @property
+    def providers(self) -> tuple[TraitProvider, ...]:
+        """Every trait provider under ``traits_router``. Available after freezing."""
         self._check_frozen()
-        if context_id not in self._id_to_context_type:
-            raise KeyError(f'Context ID {context_id!r} is not registered.')
-        return self.get(self._id_to_context_type[context_id])
+        return self._providers
+
+    # ------------------------------------------------------------------ registration
+
+    def add_place(self, place: ExpressionsPlace) -> None:
+        self._check_not_frozen()
+        if not isinstance(place, ExpressionsPlace):
+            raise TypeError(f'`place` must be an `ExpressionsPlace`, not {type(place)!r}.')
+        if place.id in self._places:
+            raise ValueError(f'Place {place.id!r} is already registered.')
+        self._places[place.id] = place
+
+    @property
+    def places(self) -> Mapping[str, ExpressionsPlace]:
+        """Registered places by ID, in registration order."""
+        return MappingProxyType(self._places)
+
+    def add_expression(
+        self,
+        expression: Expression | ExpressionDefinition,
+        call_key: str,
+        category: Sequence[str] | None = None,
+        override: bool = False,
+    ) -> None:
+        """Registers an expression. Its requirement comes from ``@expression(requires=...)``.
+
+        :param override: The expression replaces a less specific expression with the same
+            call key where both are available.
+        """
+        self._check_not_frozen()
+        category_path = None if category is None else normalize_category_path(category)
+
+        definition = (
+            expression
+            if isinstance(expression, ExpressionDefinition)
+            else extract_expression_definition(expression)
+        )
+
+        registered = self._expressions.setdefault(call_key, {})
+        if definition.requirement in registered:
+            raise ValueError(
+                f'Call key {call_key!r} already registered for {definition.requirement!r}.'
+            )
+
+        registered[definition.requirement] = ExpressionEnvelope(
+            expression=definition,
+            call_key=call_key,
+            category=category_path,
+            override=override,
+        )
+
+    def register[T: Expression | ExpressionDefinition](
+        self,
+        *,
+        call_key: str,
+        category: Sequence[str] | None = None,
+        override: bool = False,
+    ) -> Callable[[T], T]:
+        def inner(expr: T) -> T:
+            self.add_expression(
+                expression=expr, call_key=call_key, category=category, override=override
+            )
+            return expr
+
+        return inner
+
+    def add_category(
+        self, category_path: Sequence[str], category: ExpressionsCategoryInfo
+    ) -> None:
+        self._check_not_frozen()
+        path = normalize_category_path(category_path)
+        if path in self._categories:
+            raise ValueError(f'Category {path!r} is already registered.')
+        self._categories[path] = category
+
+    # ------------------------------------------------------------------ lookup
+
+    @property
+    def call_keys(self) -> tuple[str, ...]:
+        return tuple(self._expressions)
+
+    def get_registrations(self, call_key: str) -> tuple[ExpressionEnvelope, ...]:
+        """Every expression registered under ``call_key``, whatever its requirement."""
+        return tuple(self._expressions.get(call_key, {}).values())
+
+    def get_default_registration(self, call_key: str) -> ExpressionEnvelope:
+        """The least specific expression registered under ``call_key``: the one that is not more
+        specific than any other (the first one, if there are several). Raises ``KeyError``."""
+        registered = list(self._expressions.get(call_key, {}).values())
+        for envelope in registered:
+            if not any(
+                envelope.requirement.is_more_specific_than(i.requirement) for i in registered
+            ):
+                return envelope
+        raise KeyError(f'There is no expression {call_key!r}.')
 
     @property
     def categories(self) -> Mapping[CategoryPath, ExpressionsCategoryInfo]:
@@ -136,97 +267,83 @@ class ExpressionsManager:
             curr = curr.subcategories[category_id]
         return curr
 
-    def add_context(self, context_type: type[ExpressionContext], id: str) -> None:
-        self._check_not_frozen()
-        if context_type in self._context_type_to_id:
-            raise ValueError(
-                f"Context type '{context_type.__module__}.{context_type.__qualname__}' "
-                f'already registered under ID {self._context_type_to_id[context_type]!r}.'
-            )
+    def get_scope(self, traits: TraitsContainer | Iterable[type[Trait]]) -> ExpressionsScope:
+        """Returns the expressions available for a container, or for traits of the given types.
+        Results are cached by shape."""
+        self._check_frozen()
+        shape = traits.shape if isinstance(traits, TraitsContainer) else frozenset(traits)
+        for trait_type in shape:
+            if not isinstance(trait_type, type) or not issubclass(trait_type, Trait):
+                raise TypeError(f'{trait_type!r} is not a subclass of `Trait`.')
+        return self._get_scope(shape)
 
-        if id in self._id_to_context_type:
-            ctx_type = self._id_to_context_type[id]
-            raise ValueError(
-                f'ID {id!r} is already acquired by '
-                f"'{ctx_type.__module__}.{ctx_type.__qualname__}'."
-            )
+    def get_place_expressions(self, place_id: str) -> PlaceExpressions:
+        """Expressions of a registered place. Raises ``KeyError`` if there is no such place."""
+        self._check_frozen()
+        return self._place_expressions[place_id]
 
-        self._context_type_to_id[context_type] = id
-        self._id_to_context_type[id] = context_type
-
-    def add_expression(
-        self,
-        expression: Expression | ExpressionDefinition,
-        context_type: type[ExpressionContext],
-        call_key: str,
-        category: Sequence[str] | None = None,
-    ) -> None:
-        self._check_not_frozen()
-        category_path = None if category is None else normalize_category_path(category)
-
-        expression = (
-            expression
-            if isinstance(expression, ExpressionDefinition)
-            else extract_expression_definition(expression)
+    def get_expression_places(
+        self, call_key: str
+    ) -> tuple[tuple[ExpressionsPlace, ...], tuple[ExpressionsPlace, ...]]:
+        """Places where ``call_key`` always works and places where it works only sometimes."""
+        self._check_frozen()
+        works = tuple(i.place for i in self._place_expressions.values() if call_key in i.works)
+        may_work = tuple(
+            i.place for i in self._place_expressions.values() if call_key in i.may_work
         )
-        if not isinstance(context_type, type) or not issubclass(context_type, ExpressionContext):
-            raise TypeError('`context_type` must be a subclass of `ExpressionContext`.')
+        return works, may_work
 
-        if context_type not in self._expressions:
-            self._expressions[context_type] = {}
-
-        if call_key in self._expressions[context_type]:
-            raise ValueError(
-                f'Call key {call_key!r} already registered in {context_type.__qualname__} context.'
-            )
-
-        self._expressions[context_type][call_key] = ExpressionEnvelope(
-            call_key=call_key, category=category_path, expression=expression
-        )
-
-    def register[T: Expression | ExpressionDefinition](
-        self,
-        *,
-        context_type: type[ExpressionContext],
-        call_key: str,
-        category: Sequence[str] | None = None,
-    ) -> Callable[[T], T]:
-        def inner(expr: T) -> T:
-            self.add_expression(
-                expression=expr,
-                context_type=context_type,
-                call_key=call_key,
-                category=category,
-            )
-            return expr
-
-        return inner
-
-    def add_category(
-        self, category_path: Sequence[str], category: ExpressionsCategoryInfo
-    ) -> None:
-        self._check_not_frozen()
-        path = normalize_category_path(category_path)
-        if path in self._categories:
-            raise ValueError(f'Category {path!r} is already registered.')
-        self._categories[path] = category
+    # ------------------------------------------------------------------ freeze
 
     def freeze(self) -> None:
+        """Checks the registrations, computes the expressions of every place and locks the
+        manager.
+
+        Raises ``ExpressionsConfigurationError`` with every problem found: a wrong use of
+        ``override`` or a call key that is ambiguous in a place. The manager stays unfrozen in
+        that case.
+        """
         if self._frozen:
             return
 
-        self._check_all_context_types_are_registered()
-        self._scope_tree = self._build_scopes_tree()
+        self._scopes = {}
+        providers = tuple(self._traits_router.all_providers())
+        problems = self._check_overrides()
+        place_expressions: dict[str, PlaceExpressions] = {}
+        for place in self._places.values():
+            expressions, place_problems = self._analyze_place(place, providers)
+            place_expressions[place.id] = expressions
+            problems.extend(i for i in place_problems if i not in problems)
+
+        if problems:
+            raise ExpressionsConfigurationError(problems)
+
+        self._providers = providers
+        self._place_expressions = place_expressions
         self._categories_tree = self._build_categories_tree()
         self._frozen = True
+
+    # ------------------------------------------------------------------ evaluation
+
+    async def collect_traits(self, event: Event) -> TraitsContainer:
+        """Runs the trait providers for ``event`` and returns the collected traits."""
+        self._check_frozen()
+        return await collect_traits(
+            self._traits_router, event, dict(self._context), providers=self._providers
+        )
 
     async def evaluate(
         self,
         string: str,
-        context: ExpressionContext,
+        event: Event | None = None,
+        *,
+        traits: TraitsContainer | None = None,
         ignore_errors: bool = False,
     ) -> EvaluationResult:
         """Evaluates ``string`` and returns it as a sequence of text and fragments.
+
+        The traits are collected from ``event`` by the trait providers, or taken from ``traits``.
+        Without both, only expressions without requirements are available.
 
         Each top-level call is executed once. Its result is rendered with the expression's renderer
         (or ``str()``); a ``Fragment`` returned by the expression or by its renderer is kept as an
@@ -236,6 +353,9 @@ class ExpressionsManager:
         With ``ignore_errors=True``, a failed call is dropped from the result and its error is
         added to ``errors``. Otherwise the first error is raised.
         """
+        if traits is None:
+            traits = await self.collect_traits(event) if event is not None else TraitsContainer()
+
         decoded = call_decoder.extract_calls(string)
         parts: list[EvaluatedPart] = []
         errors: list[ExpressionError] = []
@@ -246,7 +366,7 @@ class ExpressionsManager:
                 continue
 
             try:
-                part = await self._evaluate_call(i, context)
+                part = await self._evaluate_call(i, traits)
             except Exception as err:
                 if not isinstance(err, ExpressionExecutionError):
                     new_e = ExpressionExecutionError(expression_id=i.name)
@@ -260,9 +380,9 @@ class ExpressionsManager:
 
         return EvaluationResult(parts=parts, errors=errors, decoded=decoded)
 
-    async def _evaluate_call(self, call: Call, ctx: ExpressionContext) -> EvaluatedPart:
+    async def _evaluate_call(self, call: Call, traits: TraitsContainer) -> EvaluatedPart:
         """Executes ``call`` once and renders its result into text or a fragment."""
-        result = await self.execute_call(call, ctx)
+        result = await self.execute_call(call, traits)
         try:
             return await result.render(self._context)
         except Exception as e:
@@ -271,63 +391,184 @@ class ExpressionsManager:
                 message=f'An error occurred while rendering the result of {call.name!r}.',
             ) from e
 
-    async def execute_call(self, call: Call, ctx: ExpressionContext) -> ExpressionCallResult:
-        scope = self.get(type(ctx))
-        expr = scope.available_expressions.get(call.name)
-        if expr is None:
-            raise ExpressionExecutionError(
-                expression_id=call.name,
-                message=f'Formatter {call.name!r} does not exist in manager.',
-            )
+    def resolve_call_key(self, call_key: str, traits: TraitsContainer) -> ExpressionEnvelope:
+        """Returns the expression that ``call_key`` refers to for ``traits``.
 
-        args = [await self.resolve_value(arg, ctx) for arg in call.args]
-        kwargs = {key: await self.resolve_value(value, ctx) for key, value in call.kwargs.items()}
+        Raises ``UnknownExpressionError`` or ``AmbiguousExpressionError``.
+        """
+        scope = self.get_scope(traits)
+        if call_key in scope.ambiguous:
+            raise AmbiguousExpressionError(call_key, scope.ambiguous[call_key])
+        envelope = scope.expressions.get(call_key)
+        if envelope is None:
+            raise UnknownExpressionError(call_key)
+        return envelope
+
+    async def execute_call(self, call: Call, traits: TraitsContainer) -> ExpressionCallResult:
+        envelope = self.resolve_call_key(call.name, traits)
+
+        args = [await self.resolve_value(arg, traits) for arg in call.args]
+        kwargs = {
+            key: await self.resolve_value(value, traits) for key, value in call.kwargs.items()
+        }
 
         try:
-            return await expr.expression.execute(args, kwargs, ctx, self._context)
+            return await envelope.expression.execute(traits, args, kwargs, self._context)
         except Exception as e:
             raise ExpressionExecutionError(
                 expression_id=call.name,
                 message=f'An error occurred while executing {call.name!r}.',
             ) from e
 
-    async def resolve_value(self, value: Any, context: ExpressionContext) -> Any:
+    async def resolve_value(self, value: Any, traits: TraitsContainer) -> Any:
         if isinstance(value, Call):
-            return (await self.execute_call(value, context)).value
+            return (await self.execute_call(value, traits)).value
 
         if isinstance(value, tuple):
-            return tuple([await self.resolve_value(item, context) for item in value])
+            return tuple([await self.resolve_value(item, traits) for item in value])
 
         if isinstance(value, frozendict):
             return frozendict(
-                {key: await self.resolve_value(item, context) for key, item in value.items()}
+                {key: await self.resolve_value(item, traits) for key, item in value.items()}
             )
 
         return value
 
+    # ------------------------------------------------------------------ internals
+
     def _check_not_frozen(self) -> None:
         if self._frozen:
-            raise RuntimeError('Operation available only when expressions manager isn\'t frozen.')
+            raise RuntimeError("Operation available only when expressions manager isn't frozen.")
 
     def _check_frozen(self) -> None:
         if not self._frozen:
             raise RuntimeError('Operation available only when expressions manager is frozen.')
 
-    def _build_context_tree(self) -> _ContextTree:
-        result: _ContextTree = {ExpressionContext: {}}
-        for context_type in chain(self._expressions, self._context_type_to_id):
-            curr = result
-            for curr_context_type in context_type.get_available_context_types():
-                if curr_context_type not in curr:
-                    curr[curr_context_type] = {}
-                curr = curr[curr_context_type]
-        return result
+    def _get_scope(self, shape: frozenset[type[Trait]]) -> ExpressionsScope:
+        scope = self._scopes.get(shape)
+        if scope is None:
+            scope = self._resolve(shape)
+            self._scopes[shape] = scope
+        return scope
+
+    def _resolve(self, shape: frozenset[type[Trait]]) -> ExpressionsScope:
+        """Picks the most specific expression for every call key available for ``shape``."""
+        expressions: dict[str, ExpressionEnvelope] = {}
+        ambiguous: dict[str, list[ExpressionEnvelope]] = {}
+        for call_key, registered in self._expressions.items():
+            candidates = [i for i in registered.values() if i.requirement.is_satisfied_by(shape)]
+            most_specific = [
+                i
+                for i in candidates
+                if not any(j.requirement.is_more_specific_than(i.requirement) for j in candidates)
+            ]
+            if len(most_specific) == 1:
+                expressions[call_key] = most_specific[0]
+            elif most_specific:
+                ambiguous[call_key] = most_specific
+        return ExpressionsScope(shape, expressions, ambiguous)
+
+    def _check_overrides(self) -> list[str]:
+        """Checks that ``override=True`` is used exactly where an expression is more specific
+        than another expression with the same call key."""
+        problems: list[str] = []
+        for call_key, registered in self._expressions.items():
+            for envelope in registered.values():
+                overridden = [
+                    i.requirement
+                    for i in registered.values()
+                    if envelope.requirement.is_more_specific_than(i.requirement)
+                ]
+                if overridden and not envelope.override:
+                    problems.append(
+                        f'${call_key} for {envelope.requirement!r} overrides ${call_key} for '
+                        f'{", ".join(map(repr, overridden))}, but is not registered with '
+                        f'`override=True`.'
+                    )
+                elif envelope.override and not overridden:
+                    problems.append(
+                        f'${call_key} for {envelope.requirement!r} is registered with '
+                        f'`override=True`, but there is no less specific ${call_key} to override.'
+                    )
+        return problems
+
+    def _possible_shapes(
+        self,
+        providers: Sequence[TraitProvider],
+        event_type: type[Event],
+        guaranteed: frozenset[type[Trait]],
+        possible: frozenset[type[Trait]],
+    ) -> list[frozenset[type[Trait]]]:
+        """Shapes that texts evaluated with ``event_type`` can have: the guaranteed traits plus
+        every combination of optional traits that providers can produce together."""
+        optional = sorted(possible - guaranteed, key=lambda i: i.__qualname__)
+        if len(optional) > self.MAX_OPTIONAL_TRAITS_TO_CHECK:
+            _logger.manager.warning(
+                'Event %s has %d optional traits; only shapes without and with all of them are '
+                'checked for ambiguous expressions.',
+                event_type.__qualname__,
+                len(optional),
+            )
+            return [guaranteed, possible]
+
+        matching = [i for i in providers if issubclass(event_type, i.event_type)]
+        shapes = []
+        for size in range(len(optional) + 1):
+            for subset in combinations(optional, size):
+                shape = guaranteed | frozenset(subset)
+                feasible = all(
+                    any(
+                        i.provides is trait_type and i.requirement.is_satisfied_by(shape)
+                        for i in matching
+                    )
+                    for trait_type in subset
+                )
+                if feasible:
+                    shapes.append(shape)
+        return shapes
+
+    def _analyze_place(
+        self, place: ExpressionsPlace, providers: Sequence[TraitProvider]
+    ) -> tuple[PlaceExpressions, list[str]]:
+        if not place.event_types:
+            # Without traits only expressions without requirements are available, and there can
+            # be only one of them per call key, so nothing can be ambiguous.
+            return PlaceExpressions(place, works=self._get_scope(frozenset()).expressions), []
+
+        problems: list[str] = []
+        per_event: list[tuple[Mapping[str, ExpressionEnvelope], Mapping[str, ExpressionEnvelope]]]
+        per_event = []
+        for event_type in place.event_types:
+            guaranteed, possible = static_shapes(providers, event_type)
+            for shape in self._possible_shapes(providers, event_type, guaranteed, possible):
+                for key, candidates in self._get_scope(shape).ambiguous.items():
+                    problem = (
+                        f'${key} is ambiguous in place {place.id!r} for {event_type.__qualname__} '
+                        f'with traits ({_names(shape)}): it is registered for '
+                        f'{", ".join(repr(i.requirement) for i in candidates)}. Register an '
+                        f'override that requires the traits of all of them.'
+                    )
+                    if problem not in problems:
+                        problems.append(problem)
+            per_event.append(
+                (self._get_scope(guaranteed).expressions, self._get_scope(possible).expressions)
+            )
+
+        works_keys = set.intersection(*(set(i[0]) for i in per_event))
+        may_keys = set.union(*(set(i[1]) for i in per_event)) - works_keys
+        works = {k: v for k, v in per_event[0][0].items() if k in works_keys}
+        may_work: dict[str, ExpressionEnvelope] = {}
+        for _, possible_expressions in per_event:
+            for key, envelope in possible_expressions.items():
+                if key in may_keys:
+                    may_work.setdefault(key, envelope)
+        return PlaceExpressions(place, works=works, may_work=may_work), problems
 
     def _build_categories_tree(self) -> ExpressionsCategoryNode:
         used = {
             i.category
-            for exprs in self._expressions.values()
-            for i in exprs.values()
+            for registered in self._expressions.values()
+            for i in registered.values()
             if i.category is not None
         }
         paths = [*self._categories, *sorted(used - self._categories.keys())]
@@ -343,87 +584,47 @@ class ExpressionsManager:
                 curr = curr.subcategories[category_id]
         return root
 
-    def _check_all_context_types_are_registered(self) -> None:
-        for context_type in self._expressions:
-            if context_type not in self._context_type_to_id:
-                raise RuntimeError(
-                    f'Context type {context_type.__module__}.{context_type.__qualname__} '
-                    f'has bound expressions, but it is not registered.'
-                )
-
-    def _build_scopes_tree(
-        self, tree: _ContextTree | None = None, attach_to: ExpressionsScope | None = None
-    ) -> ExpressionsScope:
-        tree = self._build_context_tree()[ExpressionContext] if tree is None else tree
-        if attach_to is None:
-            attach_to = ExpressionsScope(
-                ExpressionContext, self._context_type_to_id.get(ExpressionContext)
-            )
-            expressions = self._expressions.get(ExpressionContext, {})
-            attach_to._add_expressions(expressions.values())
-
-        for context_type in tree:
-            subscope = ExpressionsScope(context_type, self._context_type_to_id.get(context_type))
-            expressions = self._expressions.get(context_type, {})
-            subscope._add_expressions(expressions.values())
-            attach_to._add_subscope(self._build_scopes_tree(tree[context_type], subscope))
-        return attach_to
-
     def _copy(self) -> ExpressionsManager:
-        manager = ExpressionsManager({})
+        manager = ExpressionsManager(self._context)
         manager._expressions = {k: v.copy() for k, v in self._expressions.items()}
         manager._categories = self._categories.copy()
-        manager._context_type_to_id = self._context_type_to_id.copy()
-        manager._id_to_context_type = self._id_to_context_type.copy()
+        manager._places = self._places.copy()
         return manager
 
     def _merge_single(self, manager: ExpressionsManager, skip_existing: bool = True) -> None:
         self._check_not_frozen()
         if not skip_existing:
-            for ctx_type in manager._expressions:
-                self_exprs = self._expressions.get(ctx_type, {})
-                if col := self_exprs.keys() & manager._expressions[ctx_type].keys():
-                    raise RuntimeError(f'Expressions {col!r} already registered.')
+            for call_key, registered in manager._expressions.items():
+                if col := self._expressions.get(call_key, {}).keys() & registered.keys():
+                    requirements = ', '.join(map(repr, col))
+                    raise RuntimeError(
+                        f'Call key {call_key!r} already registered for {requirements}.'
+                    )
 
             if col2 := self._categories.keys() & manager._categories.keys():
                 raise RuntimeError(f'Categories {col2!r} already registered.')
 
-            if col3 := self._context_type_to_id.keys() & manager._context_type_to_id.keys():
-                raise RuntimeError(f'Context types {col3!r} already registered.')
+            if col3 := self._places.keys() & manager._places.keys():
+                raise RuntimeError(f'Places {col3!r} already registered.')
 
-            if col4 := self._id_to_context_type.keys() & manager._id_to_context_type.keys():
-                raise RuntimeError(f'Context type IDs {col4} already registered.')
+        for call_key, registered in manager._expressions.items():
+            own = self._expressions.setdefault(call_key, {})
+            own |= {k: v for k, v in registered.items() if k not in own}
 
-        for ctx_type in manager._expressions:
-            if ctx_type not in self._expressions:
-                self._expressions[ctx_type] = {}
-
-            self._expressions[ctx_type] |= {
-                k: v
-                for k, v in manager._expressions[ctx_type].items()
-                if k not in self._expressions[ctx_type]
-            }
         self._categories |= {
             k: v for k, v in manager._categories.items() if k not in self._categories
         }
-
-        id_to_merge = {k for k in manager._id_to_context_type if k not in self._id_to_context_type}
-        context_types_to_merge = {
-            k: v
-            for k, v in manager._context_type_to_id.items()
-            if k not in self._context_type_to_id and v in id_to_merge
-        }
-        self._context_type_to_id |= context_types_to_merge
-        self._id_to_context_type |= {v: k for k, v in context_types_to_merge.items()}
+        self._places |= {k: v for k, v in manager._places.items() if k not in self._places}
 
     def _replace_with(self, manager: ExpressionsManager) -> None:
         self._check_not_frozen()
         self._expressions = manager._expressions
         self._categories = manager._categories
-        self._context_type_to_id = manager._context_type_to_id
-        self._id_to_context_type = manager._id_to_context_type
+        self._places = manager._places
 
     def merge_from(self, *managers: ExpressionsManager, skip_existing: bool = True) -> None:
+        """Copies expressions, categories and places of ``managers``. Trait providers are not
+        copied: attach their routers to ``traits_router`` instead."""
         self._check_not_frozen()
         if not managers:
             return
