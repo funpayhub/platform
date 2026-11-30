@@ -14,14 +14,14 @@ import inspect
 import functools
 from typing import Any, Protocol, Sequence, ParamSpec, runtime_checkable
 from dataclasses import field, dataclass
-from collections.abc import Mapping, Callable, Awaitable
+from collections.abc import Mapping, Callable, Awaitable, Set
 
 from eventry.asyncio.callable_wrappers import CallableWrapper
 
 from .docs import ExpressionDocs
 from .fragments import Fragment, EvaluatedPart
 from .call_context import ExpressionContext
-
+from .traits import Trait
 
 _P = ParamSpec('_P')
 
@@ -45,6 +45,8 @@ type Expression = ExpressionProto[Any] | type[ExpressionProto[Any]]
 class ExpressionDefinition:
     call: Expression
     docs: ExpressionDocs
+    requirements: Set[Trait] = frozenset()
+    tags: set[str] = field(default_factory=set)
     _wrapped: CallableWrapper[str] = field(init=False)
     _wrapped_init: CallableWrapper[None] | None = field(init=False, default=None)
     _wrapped_renderer: CallableWrapper[str | Fragment] | None = field(init=False, default=None)
