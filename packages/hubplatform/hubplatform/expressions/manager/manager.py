@@ -6,11 +6,13 @@ __all__ = [
     'EvaluationResult',
 ]
 
-from typing import Any, Literal, TypeAlias, overload
+from typing import Any, TypeAlias
 from dataclasses import dataclass
 from types import MappingProxyType
 from itertools import chain
 from collections.abc import Mapping, Callable, Sequence
+
+from eventry.asyncio import HandlerManager
 
 from .scope import ExpressionsScope
 from ..syntax import Call, StringWithCalls, call_decoder
@@ -30,6 +32,8 @@ from ..definition import (
 )
 from ..exceptions import ExpressionError, ExpressionExecutionError
 from ..call_context import ExpressionContext
+from .routing.router import ExpressionsManagerRouter
+from .routing.dispatcher import ExpressionsManagerDispatcher
 
 
 _ContextTree: TypeAlias = dict[type[ExpressionContext], '_ContextTree']
@@ -91,8 +95,15 @@ class ExpressionsManager:
         self._categories_tree: ExpressionsCategoryNode = ExpressionsCategoryNode()
         self._scope_tree: ExpressionsScope = ExpressionsScope(ExpressionContext)
 
+        self._router = ExpressionsManagerRouter(name='hubplatform_expressions.root')
+        self._dispatcher = ExpressionsManagerDispatcher()
+
         self._frozen = False
         self._context = context
+
+    @property
+    def traits_provider(self) -> HandlerManager:
+        return self._router.trait
 
     @property
     def frozen(self) -> bool:
@@ -307,7 +318,7 @@ class ExpressionsManager:
 
     def _check_not_frozen(self) -> None:
         if self._frozen:
-            raise RuntimeError('Operation available only when expressions manager isn\'t frozen.')
+            raise RuntimeError("Operation available only when expressions manager isn't frozen.")
 
     def _check_frozen(self) -> None:
         if not self._frozen:
