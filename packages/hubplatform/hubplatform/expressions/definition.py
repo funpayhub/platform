@@ -45,7 +45,7 @@ type Expression = ExpressionProto[Any] | type[ExpressionProto[Any]]
 class ExpressionDefinition:
     call: Expression
     docs: ExpressionDocs
-    requirements: Set[Trait] = frozenset()
+    requirements: Set[type[Trait]] = frozenset()
     tags: set[str] = field(default_factory=set)
     _wrapped: CallableWrapper[str] = field(init=False)
     _wrapped_init: CallableWrapper[None] | None = field(init=False, default=None)
@@ -66,6 +66,8 @@ class ExpressionDefinition:
         else:
             object.__setattr__(self, '_is_class', False)
             object.__setattr__(self, '_wrapped', CallableWrapper(self.call))
+
+        object.__setattr__(self, 'requirements', frozenset(self.requirements))
 
     async def execute(
         self,
@@ -145,11 +147,17 @@ class ExpressionCallResult:
         return rendered
 
 
-def expression[T: Expression](*, docs: ExpressionDocs) -> Callable[[T], T]:
+def expression[T: Expression](
+    *requires: type[Trait],
+    docs: ExpressionDocs | None = None,
+    tags: Sequence[str] = (),
+) -> Callable[[T], T]:
     def inner(expression_obj: T) -> T:
         definition = ExpressionDefinition(
             call=expression_obj,
-            docs=docs,
+            requirements=set(requires),
+            docs=docs if docs is not None else ExpressionDocs(name='No docs', overview='No docs'),
+            tags=set(tags)
         )
         setattr(expression_obj, '__hubplatform_expression_definition__', definition)
         return expression_obj
