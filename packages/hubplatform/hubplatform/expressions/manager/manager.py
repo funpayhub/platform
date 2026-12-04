@@ -13,6 +13,8 @@ from collections.abc import Mapping, Callable, Iterable, Sequence
 from eventry.asyncio import Event
 from eventry.asyncio.handler_manager.base import HandlerManagerAnyType
 
+from .docs import ExpressionsDocsManager
+from ..when import When, Always
 from ..syntax import Call, StringWithCalls, call_decoder
 from ..traits import Trait, TraitsContainer
 from .envelope import ExpressionEnvelope
@@ -110,10 +112,17 @@ class ExpressionsManager:
         self._context = context
         self._router = ExpressionsManagerRouter(name='hubplatform_expressions.root')
         self._dispatcher = ExpressionsManagerDispatcher(router=self._router, event_context=context)
+        self._docs = ExpressionsDocsManager()
 
     @property
     def traits_provider(self) -> HandlerManagerAnyType:
         return self._router.trait
+
+    @property
+    def docs(self) -> ExpressionsDocsManager:
+        """Documentation of the registered expressions for the UI: their docs, situations
+        (``When``) and categories. It does not affect evaluation."""
+        return self._docs
 
     @property
     def call_keys(self) -> tuple[str, ...]:
@@ -127,31 +136,47 @@ class ExpressionsManager:
         self,
         expression: Expression | ExpressionDefinition,
         call_key: str,
-        tags: Iterable[str] = (),
+        when: type[When] | Iterable[type[When]] = Always,
+        category: str | Iterable[str] | None = None,
     ) -> None:
+        """Registers an expression and its documentation.
+
+        :param when: Situations in which the UI shows the expression. Documentation only: it does
+            not affect evaluation, so it must match the expression's required traits.
+        :param category: Category in the UI, e.g. ``'math.rounding'``.
+        """
         definition = extract_expression_definition(expression)
         requirements = _minimal(definition.requirements)
-        registered = self._expressions.setdefault(call_key, {})
+        docs_entry = self._docs.make_entry(
+            call_key=call_key,
+            requirements=requirements,
+            docs=definition.docs,
+            when=when,
+            category=category,
+        )
+
+        registered = self._expressions.get(call_key, {})
         if requirements in registered:
             raise ValueError(
                 f'Expression {call_key!r} with requirements '
                 f'({self._names(requirements)}) is already registered.'
             )
 
-        registered[requirements] = ExpressionEnvelope(
+        self._docs.add_entry(docs_entry)
+        self._expressions.setdefault(call_key, {})[requirements] = ExpressionEnvelope(
             expression=definition,
             call_key=call_key,
-            tags=frozenset(tags),
         )
 
     def register[T: Expression | ExpressionDefinition](
         self,
         *,
         call_key: str,
-        tags: Iterable[str] = (),
+        when: type[When] | Iterable[type[When]] = Always,
+        category: str | Iterable[str] | None = None,
     ) -> Callable[[T], T]:
         def inner(expr: T) -> T:
-            self.add_expression(expression=expr, call_key=call_key, tags=tags)
+            self.add_expression(expression=expr, call_key=call_key, when=when, category=category)
             return expr
 
         return inner
@@ -280,9 +305,12 @@ class ExpressionsManager:
                 elif handlers[name] is not handler and not skip_existing:
                     raise RuntimeError(f'Trait provider {name!r} is already registered.')
 
+        docs_state = self._docs._merged((i._docs for i in managers), skip_existing=skip_existing)
+
         for handler in new_handlers:
             self.traits_provider._register_handler(handler)
         self._expressions = expressions
+        self._docs._apply(docs_state)
 
     @staticmethod
     def _names(requirements: Requirements) -> str:
