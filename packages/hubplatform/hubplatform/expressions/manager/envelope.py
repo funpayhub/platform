@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import field, dataclass
 from collections.abc import Set
-from dataclasses import dataclass, field
 
 from hubplatform.expressions.definition import ExpressionDefinition
 

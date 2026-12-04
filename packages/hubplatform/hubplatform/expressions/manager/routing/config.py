@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 
-__all__ = ['get_dispatcher_config', 'get_handler_manager_config', 'on_handler', 'on_error']
+__all__ = [
+    'get_dispatcher_config',
+    'get_handler_manager_config',
+    'on_handler',
+    'on_error',
+    'TRAITS_KEY',
+]
 
 from typing import Any
 
@@ -14,6 +20,7 @@ lazy from ...traits import Trait
 
 
 logger = expressions.routing
+TRAITS_KEY = '__hubplatform_expressions_traits__'
 
 
 def get_dispatcher_config() -> DispatchingConfig:
@@ -41,7 +48,7 @@ async def on_handler(ctx: DispatchingContext, handler_return: Any) -> None:
         )
         return
 
-    traits: set[Trait] = ctx.get('__hubplatform_expressions_traits__', set())
+    traits: set[Trait] = ctx.get(TRAITS_KEY, set())
     traits.add(handler_return)
 
 

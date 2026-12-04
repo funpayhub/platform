@@ -14,14 +14,14 @@ import inspect
 import functools
 from typing import Any, Protocol, Sequence, ParamSpec, runtime_checkable
 from dataclasses import field, dataclass
-from collections.abc import Mapping, Callable, Awaitable, Set
+from collections.abc import Set, Mapping, Callable, Awaitable
 
 from eventry.asyncio.callable_wrappers import CallableWrapper
 
 from .docs import ExpressionDocs
+from .traits import Trait, TraitsContainer
 from .fragments import Fragment, EvaluatedPart
-from .call_context import ExpressionContext
-from .traits import Trait
+
 
 _P = ParamSpec('_P')
 
@@ -52,6 +52,12 @@ class ExpressionDefinition:
     _is_class: bool = field(init=False)
 
     def __post_init__(self) -> None:
+        for trait_type in self.requirements:
+            if not isinstance(trait_type, type) or not issubclass(trait_type, Trait):
+                raise TypeError(
+                    f'Expression requires {trait_type!r}, which is not a subclass of `Trait`.'
+                )
+
         if not isinstance(self.docs, ExpressionDocs):
             raise TypeError(
                 f'Expression docs must be an instance of `ExpressionDocs`, not {type(self.docs)}.'
@@ -72,10 +78,11 @@ class ExpressionDefinition:
         self,
         args: Sequence[Any],
         kwargs: Mapping[str, Any],
-        context: ExpressionContext,
+        traits: TraitsContainer,
         di: Mapping[str, Any],
     ) -> ExpressionCallResult:
-        """Calls the expression once and returns its raw result."""
+        """Calls the expression once and returns its raw result. The expression receives
+        ``traits`` as its first argument."""
         instance: Any = None
         if self._is_class and self._wrapped_init is not None:
             instance = object.__new__(self.call)  # type: ignore[arg-type]
@@ -83,31 +90,31 @@ class ExpressionDefinition:
                 args=[instance, *args], kwargs=kwargs
             )
             self.call.__init__(*call_args, **call_kwargs)  # type: ignore[misc]
-            value = await self._wrapped(args=[instance, context], data=di, to_thread=False)
+            value = await self._wrapped(args=[instance, traits], data=di, to_thread=False)
         else:
             value = await self._wrapped(
-                args=[context, *args], data={**kwargs, **di}, to_thread=False
+                args=[traits, *args], data={**kwargs, **di}, to_thread=False
             )
 
         renderer: ExpressionRenderer | None = None
         if self._wrapped_renderer is not None:
             renderer = functools.partial(self._call_renderer, self._wrapped_renderer, instance)
-        return ExpressionCallResult(value=value, context=context, renderer=renderer)
+        return ExpressionCallResult(value=value, traits=traits, renderer=renderer)
 
     @staticmethod
     async def _call_renderer(
         wrapped_renderer: CallableWrapper[str | Fragment],
         instance: Any,
-        context: ExpressionContext,
+        traits: TraitsContainer,
         value: Any,
         di: Mapping[str, Any],
     ) -> Any:
-        return await wrapped_renderer(args=[instance, context, value], data=di, to_thread=False)
+        return await wrapped_renderer(args=[instance, traits, value], data=di, to_thread=False)
 
 
-type ExpressionRenderer = Callable[[ExpressionContext, Any, Mapping[str, Any]], Awaitable[Any]]
+type ExpressionRenderer = Callable[[TraitsContainer, Any, Mapping[str, Any]], Awaitable[Any]]
 """
-Renders the value of a call: ``renderer(context, value, di)``.
+Renders the value of a call: ``renderer(traits, value, di)``.
 Must return a string or a ``Fragment``.
 """
 
@@ -119,8 +126,8 @@ class ExpressionCallResult:
     value: Any
     """The value returned by the expression."""
 
-    context: ExpressionContext
-    """The context the expression was called with. The value is rendered with it too."""
+    traits: TraitsContainer
+    """The traits the expression was called with. The value is rendered with them too."""
 
     renderer: ExpressionRenderer | None = None
     """The renderer of the expression, ``None`` if it has no renderer."""
@@ -137,7 +144,7 @@ class ExpressionCallResult:
                 return self.value
             return str(self.value)
 
-        rendered = await self.renderer(self.context, self.value, di)
+        rendered = await self.renderer(self.traits, self.value, di)
         if not isinstance(rendered, (str, Fragment)):
             raise TypeError(
                 'Expression renderer must return a string or a `Fragment`, '
@@ -163,6 +170,8 @@ def expression[T: Expression](
 
 
 def extract_expression_definition(obj: object) -> ExpressionDefinition:
+    if isinstance(obj, ExpressionDefinition):
+        return obj
     definition = getattr(obj, '__hubplatform_expression_definition__', None)
     if not isinstance(definition, ExpressionDefinition):
         raise ValueError(f'{obj} was not wrapped with `@expression` decorator.')
