@@ -46,7 +46,6 @@ class ExpressionDefinition:
     call: Expression
     docs: ExpressionDocs
     requirements: Set[type[Trait]] = frozenset()
-    tags: set[str] = field(default_factory=set)
     _wrapped: CallableWrapper[str] = field(init=False)
     _wrapped_init: CallableWrapper[None] | None = field(init=False, default=None)
     _wrapped_renderer: CallableWrapper[str | Fragment] | None = field(init=False, default=None)
@@ -150,14 +149,12 @@ class ExpressionCallResult:
 def expression[T: Expression](
     *requires: type[Trait],
     docs: ExpressionDocs | None = None,
-    tags: Sequence[str] = (),
 ) -> Callable[[T], T]:
     def inner(expression_obj: T) -> T:
         definition = ExpressionDefinition(
             call=expression_obj,
             requirements=set(requires),
             docs=docs if docs is not None else ExpressionDocs(name='No docs', overview='No docs'),
-            tags=set(tags)
         )
         setattr(expression_obj, '__hubplatform_expression_definition__', definition)
         return expression_obj
