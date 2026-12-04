@@ -32,6 +32,7 @@ from __future__ import annotations
 
 
 __all__ = [
+    'EXPRESSIONS_WHEN',
     'When',
     'Always',
 ]
@@ -41,6 +42,11 @@ from types import MappingProxyType
 from collections.abc import Mapping
 
 from hubplatform.i18n import I18nString
+
+
+EXPRESSIONS_WHEN = 'hubplatform.expressions.when'
+"""Key in the metadata of a text parameter with the ID of the situation its text is used in.
+The parameter's input menu then has a button that opens the expressions of that situation."""
 
 
 class When:

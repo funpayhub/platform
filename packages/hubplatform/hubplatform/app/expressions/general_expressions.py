@@ -10,10 +10,9 @@ from collections.abc import Mapping
 
 from hubplatform.i18n import I18nString
 from hubplatform.expressions.docs import ArgDocs, ExpressionDocs
+from hubplatform.expressions.traits import TraitsContainer
 from hubplatform.expressions.manager import ExpressionsManager
 from hubplatform.expressions.definition import expression
-from hubplatform.expressions.call_context import ExpressionContext
-from hubplatform.expressions.manager.category import ExpressionsCategoryInfo
 
 
 CATEGORY = ('general',)
@@ -29,22 +28,20 @@ TIME_MODES: Mapping[str, str] = {
 
 
 _manager = ExpressionsManager({})
-_manager.add_category(
+_manager.docs.add_category(
     CATEGORY,
-    ExpressionsCategoryInfo(
-        name=I18nString(
-            'hubplatform.expressions.general:name',
-            'Общие',
-        ),
-        description=I18nString(
-            'hubplatform.expressions.general:description',
-            'Выражения, которые не удалось определить ни в какую другую категорию.',
-        ),
+    name=I18nString(
+        'hubplatform.expressions.general:name',
+        'Общие',
+    ),
+    description=I18nString(
+        'hubplatform.expressions.general:description',
+        'Выражения, которые не удалось определить ни в какую другую категорию.',
     ),
 )
 
 
-@_manager.register(context_type=ExpressionContext, call_key='time', category=CATEGORY)
+@_manager.register(call_key='time', category=CATEGORY)
 @expression(
     docs=ExpressionDocs(
         name=I18nString(
@@ -96,7 +93,7 @@ _manager.add_category(
         },
     )
 )
-async def time(ctx: ExpressionContext, mode: str) -> str:
+async def time(traits: TraitsContainer, mode: str) -> str:
     if not isinstance(mode, str):
         raise TypeError(f'mode must be a string, not {type(mode).__name__}.')
 
@@ -111,7 +108,7 @@ async def time(ctx: ExpressionContext, mode: str) -> str:
     return datetime.now().strftime(template)
 
 
-@_manager.register(context_type=ExpressionContext, call_key='choice', category=CATEGORY)
+@_manager.register(call_key='choice', category=CATEGORY)
 @expression(
     docs=ExpressionDocs(
         name=I18nString(
@@ -142,7 +139,7 @@ async def time(ctx: ExpressionContext, mode: str) -> str:
         },
     )
 )
-async def choice(ctx: ExpressionContext, *variants: Any) -> Any:
+async def choice(traits: TraitsContainer, *variants: Any) -> Any:
     if not variants:
         raise ValueError('At least one variant is required.')
     return random_module.choice(variants)
