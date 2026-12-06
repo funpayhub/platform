@@ -72,7 +72,13 @@ class ExpressionDefinition:
             object.__setattr__(self, '_is_class', False)
             object.__setattr__(self, '_wrapped', CallableWrapper(self.call))
 
-        object.__setattr__(self, 'requirements', frozenset(self.requirements))
+        requirements = set(self.requirements)
+        requirements = frozenset(
+            cls
+            for cls in requirements
+            if not any(issubclass(other, cls) for other in requirements if other is not cls)
+        )
+        object.__setattr__(self, 'requirements', requirements)
 
     async def execute(
         self,
@@ -81,8 +87,6 @@ class ExpressionDefinition:
         traits: TraitsContainer,
         di: Mapping[str, Any],
     ) -> ExpressionCallResult:
-        """Calls the expression once and returns its raw result. The expression receives
-        ``traits`` as its first argument."""
         instance: Any = None
         if self._is_class and self._wrapped_init is not None:
             instance = object.__new__(self.call)  # type: ignore[arg-type]
@@ -110,6 +114,16 @@ class ExpressionDefinition:
         di: Mapping[str, Any],
     ) -> Any:
         return await wrapped_renderer(args=[instance, traits, value], data=di, to_thread=False)
+
+    def check_requirements(self, *traits: Trait) -> bool:
+        trait_types = set(type(trait) for trait in traits)
+        for req in self.requirements:
+            for trait_type in trait_types:
+                if issubclass(trait_type, req):
+                    break
+            else:
+                return False
+        return True
 
 
 type ExpressionRenderer = Callable[[TraitsContainer, Any, Mapping[str, Any]], Awaitable[Any]]

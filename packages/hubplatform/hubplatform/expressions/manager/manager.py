@@ -43,20 +43,6 @@ if TYPE_CHECKING:
 type Requirements = frozenset[type[Trait]]
 
 
-def _minimal(requirements: Iterable[type[Trait]]) -> Requirements:
-    """Drops required types implied by other required types (their base classes)."""
-    requirements = frozenset(requirements)
-    return frozenset(
-        i for i in requirements if not any(j is not i and issubclass(j, i) for j in requirements)
-    )
-
-
-def _is_satisfied(requirements: Requirements, trait_types: Iterable[type[Trait]]) -> bool:
-    """``True`` if, for every required type, there is a trait of that type or of a subclass."""
-    trait_types = tuple(trait_types)
-    return all(any(issubclass(i, required) for i in trait_types) for required in requirements)
-
-
 def _covers(a: Requirements, b: Requirements) -> bool:
     """``True`` if every type of ``b`` is the same as or a base class of some type of ``a``."""
     return all(any(issubclass(mine, theirs) for mine in a) for theirs in b)
@@ -146,7 +132,7 @@ class ExpressionsManager:
         :param category: Category in the UI, e.g. ``'math.rounding'``.
         """
         definition = extract_expression_definition(expression)
-        requirements = _minimal(definition.requirements)
+        requirements = frozenset(definition.requirements)
         docs_entry = self._docs.make_entry(
             call_key=call_key,
             requirements=requirements,
@@ -182,11 +168,10 @@ class ExpressionsManager:
         return inner
 
     def select_expression(self, call_key: str, traits: TraitsContainer) -> ExpressionEnvelope:
-        trait_types = traits.trait_types
         candidates = {
             requirements: envelope
             for requirements, envelope in self._expressions.get(call_key, {}).items()
-            if _is_satisfied(requirements, trait_types)
+            if envelope.expression.check_requirements(*traits.traits)
         }
         most_specific = [
             envelope
