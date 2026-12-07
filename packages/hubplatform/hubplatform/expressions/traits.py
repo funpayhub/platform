@@ -30,10 +30,6 @@ class TraitsContainer:
     def traits(self) -> frozenset[Trait]:
         return self._traits
 
-    @property
-    def trait_types(self) -> frozenset[type[Trait]]:
-        return frozenset(type(i) for i in self._traits)
-
     def __contains__(self, trait_type: type[Trait]) -> bool:
         if not isinstance(trait_type, type) or not issubclass(trait_type, Trait):
             return False

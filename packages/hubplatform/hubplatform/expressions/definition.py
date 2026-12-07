@@ -13,8 +13,8 @@ __all__ = [
 import inspect
 import functools
 from typing import Any, Protocol, Sequence, ParamSpec, runtime_checkable
-from dataclasses import field, dataclass
-from collections.abc import Set, Mapping, Callable, Awaitable
+from dataclasses import dataclass
+from collections.abc import Mapping, Callable, Awaitable
 
 from eventry.asyncio.callable_wrappers import CallableWrapper
 
@@ -41,38 +41,55 @@ class ExpressionWithRendererProto(ExpressionProto[_P], Protocol[_P]):
 type Expression = ExpressionProto[Any] | type[ExpressionProto[Any]]
 
 
-@dataclass(frozen=True)
 class ExpressionDefinition:
-    call: Expression
-    docs: ExpressionDocs
-    requirements: Set[type[Trait]] = frozenset()
-    _wrapped: CallableWrapper[str] = field(init=False)
-    _wrapped_init: CallableWrapper[None] | None = field(init=False, default=None)
-    _wrapped_renderer: CallableWrapper[str | Fragment] | None = field(init=False, default=None)
-    _is_class: bool = field(init=False)
-
-    def __post_init__(self) -> None:
-        for trait_type in self.requirements:
+    def __init__(
+        self,
+        call: Expression,
+        docs: ExpressionDocs,
+        requirements: frozenset[type[Trait]] = frozenset(),
+    ) -> None:
+        for trait_type in requirements:
             if not isinstance(trait_type, type) or not issubclass(trait_type, Trait):
                 raise TypeError(
                     f'Expression requires {trait_type!r}, which is not a subclass of `Trait`.'
                 )
 
-        if not isinstance(self.docs, ExpressionDocs):
+        if not isinstance(docs, ExpressionDocs):
             raise TypeError(
-                f'Expression docs must be an instance of `ExpressionDocs`, not {type(self.docs)}.'
+                f'Expression docs must be an instance of `ExpressionDocs`, not {type(docs)}.'
             )
-        if isinstance(self.call, type):
-            object.__setattr__(self, '_is_class', True)
-            object.__setattr__(self, '_wrapped', CallableWrapper(self.call.__call__))
-            object.__setattr__(self, '_wrapped_init', CallableWrapper(self.call.__init__))
-            if hasattr(self.call, 'render') and inspect.iscoroutinefunction(self.call.render):
-                object.__setattr__(self, '_wrapped_renderer', CallableWrapper(self.call.render))
-        else:
-            object.__setattr__(self, '_is_class', False)
-            object.__setattr__(self, '_wrapped', CallableWrapper(self.call))
 
-        object.__setattr__(self, 'requirements', frozenset(self.requirements))
+        self._call = call
+        self._docs = docs
+        self._requirements = frozenset(
+            cls
+            for cls in requirements
+            if not any(issubclass(other, cls) for other in requirements if other is not cls)
+        )
+
+        self._is_class = False
+        self._wrapped_init: CallableWrapper | None = None
+        self._wrapped_renderer: CallableWrapper | None = None
+        if isinstance(self._call, type):
+            self._is_class = True
+            self._wrapped = CallableWrapper(self._call.__call__)
+            self._wrapped_init = CallableWrapper(self._call.__init__)
+            if hasattr(self._call, 'render') and inspect.iscoroutinefunction(self.call.render):
+                self._wrapped_renderer = CallableWrapper(self.call.render)
+        else:
+            self._wrapped = CallableWrapper(self._call)
+
+    @property
+    def call(self) -> Expression:
+        return self._call
+
+    @property
+    def docs(self) -> ExpressionDocs:
+        return self._docs
+
+    @property
+    def requirements(self) -> frozenset[type[Trait]]:
+        return self._requirements
 
     async def execute(
         self,
@@ -110,6 +127,25 @@ class ExpressionDefinition:
         di: Mapping[str, Any],
     ) -> Any:
         return await wrapped_renderer(args=[instance, traits, value], data=di, to_thread=False)
+
+    def check_requirements(self, *traits: Trait) -> bool:
+        trait_types = set(type(trait) for trait in traits)
+        for req in self.requirements:
+            for trait_type in trait_types:
+                if issubclass(trait_type, req):
+                    break
+            else:
+                return False
+        return True
+
+    def _covers(self, other: ExpressionDefinition) -> bool:
+        return all(
+            any(issubclass(mine, theirs) for mine in self.requirements)
+            for theirs in other.requirements
+        )
+
+    def is_more_specific(self, other: ExpressionDefinition) -> bool:
+        return self._covers(other) and not other._covers(self)
 
 
 type ExpressionRenderer = Callable[[TraitsContainer, Any, Mapping[str, Any]], Awaitable[Any]]

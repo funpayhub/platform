@@ -41,30 +41,6 @@ if TYPE_CHECKING:
 type Requirements = frozenset[type[Trait]]
 
 
-def _minimal(requirements: Iterable[type[Trait]]) -> Requirements:
-    """Drops required types implied by other required types (their base classes)."""
-    requirements = frozenset(requirements)
-    return frozenset(
-        i for i in requirements if not any(j is not i and issubclass(j, i) for j in requirements)
-    )
-
-
-def _is_satisfied(requirements: Requirements, trait_types: Iterable[type[Trait]]) -> bool:
-    """``True`` if, for every required type, there is a trait of that type or of a subclass."""
-    trait_types = tuple(trait_types)
-    return all(any(issubclass(i, required) for i in trait_types) for required in requirements)
-
-
-def _covers(a: Requirements, b: Requirements) -> bool:
-    """``True`` if every type of ``b`` is the same as or a base class of some type of ``a``."""
-    return all(any(issubclass(mine, theirs) for mine in a) for theirs in b)
-
-
-def _is_more_specific(a: Requirements, b: Requirements) -> bool:
-    """``True`` if ``a`` requires subclasses of ``b``'s types, more types, or both."""
-    return _covers(a, b) and not _covers(b, a)
-
-
 @dataclass(frozen=True)
 class EvaluationResult:
     parts: Sequence[EvaluatedPart]
@@ -130,7 +106,7 @@ class ExpressionsManager:
         tags: Iterable[str] = (),
     ) -> None:
         definition = extract_expression_definition(expression)
-        requirements = _minimal(definition.requirements)
+        requirements = frozenset(definition.requirements)
         registered = self._expressions.setdefault(call_key, {})
         if requirements in registered:
             raise ValueError(
@@ -157,16 +133,17 @@ class ExpressionsManager:
         return inner
 
     def select_expression(self, call_key: str, traits: TraitsContainer) -> ExpressionEnvelope:
-        trait_types = traits.trait_types
-        candidates = {
-            requirements: envelope
-            for requirements, envelope in self._expressions.get(call_key, {}).items()
-            if _is_satisfied(requirements, trait_types)
-        }
+        candidates = [
+            envelope
+            for envelope in self._expressions.get(call_key, {}).values()
+            if envelope.expression.check_requirements(*traits)
+        ]
         most_specific = [
             envelope
-            for requirements, envelope in candidates.items()
-            if not any(_is_more_specific(other, requirements) for other in candidates)
+            for envelope in candidates
+            if not any(
+                other.expression.is_more_specific(envelope.expression) for other in candidates
+            )
         ]
 
         if not most_specific:
