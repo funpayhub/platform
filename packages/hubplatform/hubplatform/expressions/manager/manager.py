@@ -8,7 +8,7 @@ __all__ = [
 
 from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
-from collections.abc import Mapping, Callable, Iterable, Sequence
+from collections.abc import Mapping, Callable, Sequence
 
 from eventry.asyncio import Event
 from eventry.asyncio.handler_manager.base import HandlerManagerAnyType
@@ -96,38 +96,33 @@ class ExpressionsManager:
         return tuple(self._expressions)
 
     def get_registrations(self, call_key: str) -> tuple[ExpressionEnvelope, ...]:
-        """Every expression registered under ``call_key``, whatever its requirements."""
         return tuple(self._expressions.get(call_key, {}).values())
 
     def add_expression(
         self,
         expression: Expression | ExpressionDefinition,
         call_key: str,
-        tags: Iterable[str] = (),
     ) -> None:
         definition = extract_expression_definition(expression)
-        requirements = frozenset(definition.requirements)
         registered = self._expressions.setdefault(call_key, {})
-        if requirements in registered:
+        if definition.requirements in registered:
             raise ValueError(
                 f'Expression {call_key!r} with requirements '
-                f'({self._names(requirements)}) is already registered.'
+                f'({self._names(definition.requirements)}) is already registered.'
             )
 
-        registered[requirements] = ExpressionEnvelope(
+        registered[definition.requirements] = ExpressionEnvelope(
             expression=definition,
             call_key=call_key,
-            tags=frozenset(tags),
         )
 
     def register[T: Expression | ExpressionDefinition](
         self,
         *,
         call_key: str,
-        tags: Iterable[str] = (),
     ) -> Callable[[T], T]:
         def inner(expr: T) -> T:
-            self.add_expression(expression=expr, call_key=call_key, tags=tags)
+            self.add_expression(expression=expr, call_key=call_key)
             return expr
 
         return inner
