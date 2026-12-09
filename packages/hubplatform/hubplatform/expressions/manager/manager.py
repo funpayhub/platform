@@ -15,6 +15,7 @@ from eventry.asyncio.handler_manager.base import HandlerManagerAnyType
 
 from ..syntax import Call, StringWithCalls, call_decoder
 from ..traits import Trait, TraitsContainer
+from .category import ExpressionsCategoryNode
 from .envelope import ExpressionEnvelope
 from ..fragments import Fragment, EvaluatedPart, fragment_to_text
 from ..definition import (
@@ -86,6 +87,7 @@ class ExpressionsManager:
         self._context = context
         self._router = ExpressionsManagerRouter(name='hubplatform_expressions.root')
         self._dispatcher = ExpressionsManagerDispatcher(router=self._router, event_context=context)
+        self._categories_tree = ExpressionsCategoryNode(category_id='root', root=True)
 
     @property
     def traits_provider(self) -> HandlerManagerAnyType:
@@ -102,6 +104,7 @@ class ExpressionsManager:
         self,
         expression: Expression | ExpressionDefinition,
         call_key: str,
+        category: Sequence[str] = (),
     ) -> None:
         definition = extract_expression_definition(expression)
         registered = self._expressions.setdefault(call_key, {})
@@ -114,6 +117,7 @@ class ExpressionsManager:
         registered[definition.requirements] = ExpressionEnvelope(
             expression=definition,
             call_key=call_key,
+            category=self._categories_tree.create_subcategory(category) if category else None,
         )
 
     def register[T: Expression | ExpressionDefinition](
