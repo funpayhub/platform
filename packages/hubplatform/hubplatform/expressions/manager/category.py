@@ -13,7 +13,7 @@ from typing import Sequence, Generator
 from dataclasses import dataclass
 
 
-type CategoryPath = tuple[str, ...]
+type CategoryPath = tuple[str, ...] | list[str]
 
 
 @dataclass(frozen=True)
@@ -36,8 +36,8 @@ class ExpressionsCategoryNode:
         info: ExpressionsCategoryInfo | None = None,
         root: bool = False,
     ) -> None:
-        if not isinstance(category_id, str) or not category_id:
-            raise TypeError('Category ID must be a non-empty string.')
+        if not isinstance(category_id, str):
+            raise TypeError('Category ID must be a string.')
         if info is not None and not isinstance(info, ExpressionsCategoryInfo):
             raise TypeError(
                 f'Category info must be an instance if `ExpressionsCategoryInfo`, not {type(info)}.'
@@ -55,7 +55,7 @@ class ExpressionsCategoryNode:
         return self._id
 
     @property
-    def path(self) -> CategoryPath:
+    def path(self) -> tuple[str, ...]:
         return tuple(reversed([i.id for i in self.chain_to_root]))[1:]
 
     @property
@@ -116,10 +116,11 @@ class ExpressionsCategoryNode:
 
     def create_subcategory(
         self,
-        path: Sequence[str],
+        path: CategoryPath,
         info: ExpressionsCategoryInfo | None = None,
         raise_if_exists: bool = False,
     ) -> ExpressionsCategoryNode:
+        _check_path(path)
         node = self
         for node_id in path[:-1]:
             if node_id not in node._subcategories:
@@ -135,12 +136,27 @@ class ExpressionsCategoryNode:
 
     def define_subcategory(
         self,
-        path: Sequence[str],
+        path: CategoryPath,
         info: ExpressionsCategoryInfo,
     ) -> ExpressionsCategoryNode:
+        _check_path(path)
         node = self.create_subcategory(path)
         if node.defined:
             raise RuntimeError(f'Node {path!r} already defined.')
         node._info = info
         node._defined = True
         return node
+
+
+def _check_path(path: CategoryPath) -> None:
+    if not path:
+        raise ValueError('Path cannot be empty.')
+
+    if not isinstance(path, (tuple, list)):
+        raise ValueError(f'Path must be a tuple/list of strings, not {type(path)}.')
+
+    for index, node in enumerate(path):
+        if not isinstance(node, str):
+            raise TypeError(
+                f'Path must be a tuple/llist of strings, but node at {index} is not a string.'
+            )
