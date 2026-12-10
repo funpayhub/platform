@@ -17,16 +17,25 @@ class SituationInfo:
     description: str
 
 
+
+def default_situation_info(situation_id: str) -> SituationInfo:
+    return SituationInfo(
+        name=situation_id,
+        description='',
+    )
+
+
 class SituationNode:
     def __init__(
         self,
-        id: str,
-        info: SituationInfo,
+        situation_id: str,
+        info: SituationInfo | None = None,
     ) -> None:
-        self._id = id
-        self._info = info
+        self._id = situation_id
+        self._info = info if info is not None else default_situation_info(situation_id)
         self._parents: dict[str, SituationNode] = {}
         self._children: dict[str, SituationNode] = {}
+        self._defined = info is not None
 
     @property
     def id(self) -> str:
@@ -44,24 +53,51 @@ class SituationNode:
     def children(self) -> Mapping[str, SituationNode]:
         return MappingProxyType(self._children)
 
+    @property
+    def defined(self) -> bool:
+        return self._defined
+
 
 class SituationsGraph:
     def __init__(self) -> None:
-        self._root_node = SituationNode(
-            id='hubplatform.always',
-            info=SituationInfo(
-                name='Всегда', description='Выражения, которые доступны в любой момент.'
-            ),
-        )
+        self._root_node = SituationNode(situation_id='hubplatform.always', info=SituationInfo(
+            name='Всегда', description='Выражения, которые доступны в любой момент.'
+        ))
 
         self._nodes: dict[str, SituationNode] = {}
 
-    def create_node(
+    def create_situation(
         self,
-        node_id: str,
+        situation_id: str,
+        info: SituationInfo,
+        parents: tuple[str, ...] = (),
+    ) -> SituationNode:
+        if situation_id in self._nodes:
+            raise RuntimeError(f'Situation {situation_id!r} already exists.')
+
+        if situation_id in parents:
+            raise ValueError(f'Situation cannot be more specific situation of itself.')
+
+        for i in parents:
+            if i not in self._nodes:
+                self._nodes[i] = SituationNode(situation_id=i)
+
+        self._nodes[situation_id] = SituationNode(situation_id=situation_id, info=info)
+        return self._nodes[situation_id]
+
+    def define_situation(
+        self,
+        situation_id: str,
         info: SituationInfo | None = None,
         parents: tuple[str, ...] = (),
-    ) -> SituationNode: ...
+    ) -> None:
+        if situation_id in self._nodes and self._nodes[situation_id].defined:
+            raise RuntimeError(f'Situation {situation_id!r} already defined.')
+
+
+
+
+
 
 
 # C3 algorithm implementation
