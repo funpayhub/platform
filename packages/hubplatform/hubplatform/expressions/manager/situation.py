@@ -8,6 +8,7 @@ __all__ = [
 from dataclasses import dataclass
 from types import MappingProxyType
 from collections.abc import Mapping
+from typing import Sequence
 
 
 @dataclass(frozen=True)
@@ -61,3 +62,44 @@ class SituationsGraph:
         info: SituationInfo | None = None,
         parents: tuple[str, ...] = (),
     ) -> SituationNode: ...
+
+
+# C3 algorithm implementation
+def linearize_node(node: SituationNode) -> tuple[SituationNode, ...]:
+    try:
+        return (node, ) + merge_nodes(
+            *(linearize_node(i) for i in node.parents.values()),
+            tuple(node.parents.values())
+        )
+    except TypeError:
+        raise TypeError(
+            f'Cannot linearize node {node.id} with parents {", ".join(node.parents.keys())}'
+        )
+
+
+def merge_nodes(*nodes: Sequence[SituationNode]) -> tuple[SituationNode, ...]:
+    lists = [list(l) for l in nodes]
+    result = []
+
+    while True:
+
+        processed = False
+        for l in lists:
+            if not l:
+                continue
+            processed = True
+
+            head = l[0]
+            if not any(head in other[1:] for other in lists if other):
+                break
+        else:
+            if not processed:
+                break
+            raise TypeError
+
+        result.append(head)
+        for l in lists:
+            if l and l[0] is head:
+                del l[0]
+
+    return tuple(result)
