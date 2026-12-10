@@ -9,7 +9,7 @@ __all__ = [
 ]
 
 
-from typing import Sequence, Generator
+from typing import Generator
 from dataclasses import dataclass
 
 
@@ -158,5 +158,5 @@ def _check_path(path: CategoryPath) -> None:
     for index, node in enumerate(path):
         if not isinstance(node, str):
             raise TypeError(
-                f'Path must be a tuple/llist of strings, but node at {index} is not a string.'
+                f'Path must be a tuple/list of strings, but node at {index} is not a string.'
             )
