@@ -7,7 +7,7 @@ __all__ = [
 ]
 
 from typing import TYPE_CHECKING, Any
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from collections.abc import Mapping, Callable, Sequence
 
 from eventry.asyncio import Event
@@ -242,8 +242,26 @@ class ExpressionsManager:
 
         return value
 
-    def merge_from(self, *managers: ExpressionsManager, skip_existing: bool = True) -> None:
+    def merge_with(
+        self,
+        *managers: ExpressionsManager,
+        skip_existing_expressions: bool = True,
+        skip_existing_trait_providers: bool = True,
+        skip_existing_situations: bool = True,
+        skip_existing_categories: bool = True,
+    ) -> None:
+        """Merges expressions, trait providers, situations and categories of other managers
+        into this one.
+
+        Situations and categories are copied into this manager's graph and tree, and merged
+        expressions are linked to the copies, so nothing refers to another manager's nodes.
+        Each ``skip_existing_*`` flag controls one of the four parts: with it, the first
+        registration or definition wins; without it, a different one raises.
+
+        The merge is atomic: on any error, this manager is left unchanged.
+        """
         expressions = {k: v.copy() for k, v in self._expressions.items()}
+        merged: list[tuple[str, Requirements, ExpressionEnvelope]] = []
         handlers = dict(self.traits_provider.handlers)
         new_handlers: list[Handler[Any]] = []
 
@@ -256,7 +274,11 @@ class ExpressionsManager:
                 for requirements, envelope in registered.items():
                     if requirements not in own:
                         own[requirements] = envelope
-                    elif own[requirements] is not envelope and not skip_existing:
+                        merged.append((call_key, requirements, envelope))
+                    elif (
+                        own[requirements].expression is not envelope.expression
+                        and not skip_existing_expressions
+                    ):
                         raise RuntimeError(
                             f'Expression {call_key!r} with requirements '
                             f'({self._names(requirements)}) is already registered.'
@@ -266,12 +288,47 @@ class ExpressionsManager:
                 if name not in handlers:
                     handlers[name] = handler
                     new_handlers.append(handler)
-                elif handlers[name] is not handler and not skip_existing:
+                elif handlers[name] is not handler and not skip_existing_trait_providers:
                     raise RuntimeError(f'Trait provider {name!r} is already registered.')
+
+        # Each merge leaves its structure unchanged when it fails. The graph is merged first
+        # and restored if the tree merge fails after it.
+        snapshot = self._situations_graph._snapshot()
+        self._situations_graph.merge_with(
+            *(i._situations_graph for i in managers),
+            skip_existing=skip_existing_situations,
+        )
+        try:
+            self._categories_tree.merge_with(
+                *(i._categories_tree for i in managers),
+                skip_existing=skip_existing_categories,
+            )
+        except Exception:
+            self._situations_graph._restore(snapshot)
+            raise
+
+        for call_key, requirements, envelope in merged:
+            expressions[call_key][requirements] = self._relink(envelope)
 
         for handler in new_handlers:
             self.traits_provider._register_handler(handler)
         self._expressions = expressions
+
+    def _relink(self, envelope: ExpressionEnvelope) -> ExpressionEnvelope:
+        """A copy of ``envelope`` from another manager, linked to this manager's situation and
+        category with the same ID and path."""
+        category = envelope.category
+        if category is not None:
+            category = (
+                self._categories_tree.create_subcategory(category.path)
+                if category.path
+                else self._categories_tree
+            )
+        return replace(
+            envelope,
+            situation=self._situations_graph.create_situation(envelope.situation.id),
+            category=category,
+        )
 
     @staticmethod
     def _names(requirements: Requirements) -> str:

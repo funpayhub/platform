@@ -218,4 +218,10 @@ async def length(ctx: ExpressionContext, text: Any) -> int:
 
 
 def register_text_expressions(manager: ExpressionsManager) -> None:
-    manager.merge_from(_manager, skip_existing=False)
+    manager.merge_with(
+        _manager,
+        skip_existing_expressions=False,
+        skip_existing_trait_providers=False,
+        skip_existing_situations=False,
+        skip_existing_categories=False,
+    )

@@ -83,4 +83,10 @@ async def order_amount(ctx: GeneralOrderContext) -> int:
 
 
 def register_order_expressions(manager: ExpressionsManager) -> None:
-    manager.merge_from(_manager, skip_existing=False)
+    manager.merge_with(
+        _manager,
+        skip_existing_expressions=False,
+        skip_existing_trait_providers=False,
+        skip_existing_situations=False,
+        skip_existing_categories=False,
+    )
