@@ -368,9 +368,9 @@ class ExpressionDocsMenuBuilder:
 
         docs = envelope.expression.docs
         menu_spec.body_text = docs.overview
-        if docs.arg_docs:
+        if docs.args_docs:
             menu_spec.body_text += I18nMultiString('<hr /><h3>', PARAMETERS, '</h3>')
-            for arg in docs.arg_docs.values():
+            for arg in docs.args_docs.values():
                 menu_spec.body_text += self.build_arg_doc(arg)
 
         menu_spec.footer_keyboard.append(

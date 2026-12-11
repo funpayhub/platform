@@ -54,7 +54,7 @@ def _number(key: str, name: str) -> ArgDocs:
 
 
 def _docs(name: str, overview: str, *args: ArgDocs) -> ExpressionDocs:
-    return ExpressionDocs(name=name, overview=overview, args_doc={i.key: i for i in args})
+    return ExpressionDocs(name=name, overview=overview, args_docs={i.key: i for i in args})
 
 
 def _format_number(value: float) -> str:
