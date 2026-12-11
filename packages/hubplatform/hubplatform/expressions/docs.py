@@ -7,7 +7,6 @@ __all__ = [
     'UsageExample',
 ]
 
-from dataclasses import dataclass
 from typing import Literal
 from types import MappingProxyType
 from collections.abc import Mapping, Sequence
@@ -129,9 +128,7 @@ class ArgDocs:
         if isinstance(possible_values, str):
             self._possible_values = possible_values
         else:
-            self._possible_values = {
-                k: v for k, v in possible_values.items()
-            }
+            self._possible_values = {k: v for k, v in possible_values.items()}
         self._kind = kind
 
     @property

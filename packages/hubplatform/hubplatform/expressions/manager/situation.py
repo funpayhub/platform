@@ -8,17 +8,16 @@ __all__ = [
     'default_situation_info',
 ]
 
+from typing import Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from collections.abc import Mapping, Generator
-from typing import Sequence
 
 
 @dataclass(frozen=True)
 class SituationInfo:
     name: str
     description: str
-
 
 
 def default_situation_info(situation_id: str) -> SituationInfo:
@@ -39,7 +38,7 @@ class SituationNode:
         self._parents: dict[str, SituationNode] = {}
         self._children: dict[str, SituationNode] = {}
         self._defined = info is not None
-        self._linearization: tuple[SituationNode, ...] = (self, )
+        self._linearization: tuple[SituationNode, ...] = (self,)
 
     @property
     def id(self) -> str:
@@ -155,9 +154,12 @@ class SituationNode:
 
 class SituationsGraph:
     def __init__(self) -> None:
-        self._root_node = SituationNode(situation_id='hubplatform.always', info=SituationInfo(
-            name='Всегда', description='Выражения, которые доступны в любой момент.'
-        ))
+        self._root_node = SituationNode(
+            situation_id='hubplatform.always',
+            info=SituationInfo(
+                name='Всегда', description='Выражения, которые доступны в любой момент.'
+            ),
+        )
 
         self._nodes: dict[str, SituationNode] = {self._root_node.id: self._root_node}
 
@@ -212,7 +214,6 @@ class SituationsGraph:
         if node is None:
             node = SituationNode(situation_id=situation_id)
         missing = [i for i in parents if i not in self._nodes]
-
 
         old_parents = dict(node._parents)
         touched = {
@@ -322,9 +323,8 @@ def _provisional_linearization(node: SituationNode) -> tuple[SituationNode, ...]
 # C3 algorithm implementation
 def linearize_node(node: SituationNode) -> tuple[SituationNode, ...]:
     try:
-        return (node, ) + merge_nodes(
-            *(linearize_node(i) for i in node.parents.values()),
-            tuple(node.parents.values())
+        return (node,) + merge_nodes(
+            *(linearize_node(i) for i in node.parents.values()), tuple(node.parents.values())
         )
     except TypeError:
         raise TypeError(
@@ -337,7 +337,6 @@ def merge_nodes(*nodes: Sequence[SituationNode]) -> tuple[SituationNode, ...]:
     result = []
 
     while True:
-
         processed = False
         for l in lists:
             if not l:
