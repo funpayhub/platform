@@ -147,6 +147,61 @@ class ExpressionsCategoryNode:
         node._defined = True
         return node
 
+    def merge_with(
+        self,
+        *categories: ExpressionsCategoryNode,
+        skip_existing: bool = True,
+    ) -> None:
+        for category in categories:
+            if category is self:
+                raise RuntimeError('A category cannot be merged into itself.')
+
+        plan = [
+            (path, node._info if node._defined else None)
+            for category in categories
+            for path, node in category._relative_nodes()
+        ]
+
+        infos: dict[tuple[str, ...], ExpressionsCategoryInfo] = {}
+        for path, info in plan:
+            if info is None:
+                continue
+            own = self._find(path)
+            current = infos.get(path, own._info if own is not None and own._defined else None)
+            if current is None:
+                infos[path] = info
+            elif current != info and not skip_existing:
+                raise RuntimeError(
+                    f'Category {self.path + path!r} is already defined differently.'
+                )
+
+        for path, _ in plan:
+            node = self.create_subcategory(path) if path else self
+            if path in infos:
+                node._info = infos[path]
+                node._defined = True
+
+    def _relative_nodes(
+        self,
+    ) -> Generator[tuple[tuple[str, ...], ExpressionsCategoryNode], None, None]:
+
+        def walk(
+            node: ExpressionsCategoryNode, path: tuple[str, ...]
+        ) -> Generator[tuple[tuple[str, ...], ExpressionsCategoryNode], None, None]:
+            yield path, node
+            for subcategory_id, subcategory in node._subcategories.items():
+                yield from walk(subcategory, (*path, subcategory_id))
+
+        yield from walk(self, ())
+
+    def _find(self, path: tuple[str, ...]) -> ExpressionsCategoryNode | None:
+        node = self
+        for node_id in path:
+            if node_id not in node._subcategories:
+                return None
+            node = node._subcategories[node_id]
+        return node
+
 
 def _check_path(path: CategoryPath) -> None:
     if not path:
