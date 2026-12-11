@@ -7,6 +7,11 @@ from collections.abc import Iterator
 
 
 class Trait:
+    """Traits base class.
+
+    Traits are small pieces of data that will be passed to an expression callable
+    inside :class:`TraitsContainer`.
+    """
     pass
 
 
