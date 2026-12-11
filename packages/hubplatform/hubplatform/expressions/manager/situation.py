@@ -108,6 +108,21 @@ class SituationNode:
         for node, linearization in new.items():
             node._linearization = linearization
 
+    def _state(self) -> SituationNode:
+        state = SituationNode(situation_id=self._id, info=self._info)
+        state._defined = self._defined
+        state._parents = dict(self._parents)
+        state._children = dict(self._children)
+        state._linearization = self._linearization
+        return state
+
+    def _restore(self, state: SituationNode) -> None:
+        self._info = state._info
+        self._defined = state._defined
+        self._parents = dict(state._parents)
+        self._children = dict(state._children)
+        self._linearization = state._linearization
+
     @property
     def linearization(self) -> tuple[SituationNode, ...]:
         return self._linearization
@@ -219,6 +234,52 @@ class SituationsGraph:
             raise
 
         return node
+
+    def merge_with(self, *graphs: SituationsGraph, skip_existing: bool = True) -> None:
+        for graph in graphs:
+            if graph is self:
+                raise RuntimeError('A situations graph cannot be merged into itself.')
+
+        snapshot = self._snapshot()
+        try:
+            for graph in graphs:
+                self._merge_one(graph, skip_existing)
+        except Exception:
+            self._restore(snapshot)
+            raise
+
+    def _merge_one(self, graph: SituationsGraph, skip_existing: bool) -> None:
+        def parent_ids(node: SituationNode) -> tuple[str, ...]:
+            return tuple(
+                self._root_node.id if i is graph._root_node else i.id
+                for i in node._parents.values()
+            )
+
+        for situation_id, other in graph._nodes.items():
+            if other is graph._root_node:
+                continue
+
+            if not other.defined:
+                if situation_id not in self._nodes:
+                    self._create_placeholder(situation_id)
+                continue
+
+            own = self._nodes.get(situation_id)
+            if own is None or not own.defined:
+                self.define_situation(situation_id, other.info, parent_ids(other))
+            elif (own.info, tuple(own._parents)) != (other.info, parent_ids(other)):
+                if not skip_existing:
+                    raise RuntimeError(
+                        f'Situation {situation_id!r} is already defined differently.'
+                    )
+
+    def _snapshot(self) -> dict[str, tuple[SituationNode, SituationNode]]:
+        return {k: (node, node._state()) for k, node in self._nodes.items()}
+
+    def _restore(self, snapshot: dict[str, tuple[SituationNode, SituationNode]]) -> None:
+        self._nodes = {k: node for k, (node, _) in snapshot.items()}
+        for node, state in snapshot.values():
+            node._restore(state)
 
     def _create_placeholder(self, situation_id: str) -> SituationNode:
         node = SituationNode(situation_id=situation_id)
