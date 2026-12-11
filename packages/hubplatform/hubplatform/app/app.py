@@ -215,7 +215,6 @@ class HubPlatformApp:
                     ),
                 ):
                     await component.install_extension(extension)
-        self._expressions_manager.freeze()
         await self._app_context.lock()
         self._state = AppState.READY
 

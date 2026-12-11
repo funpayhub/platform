@@ -165,6 +165,11 @@ class SituationsGraph:
     def root(self) -> SituationNode:
         return self._root_node
 
+    @property
+    def situations(self) -> Mapping[str, SituationNode]:
+        """Every situation by ID, placeholders included, in the order they were created."""
+        return MappingProxyType(self._nodes)
+
     def create_situation(self, situation_id: str) -> SituationNode:
         if not isinstance(situation_id, str):
             raise TypeError(f'Situation ID must be a string, not {type(situation_id)}.')
