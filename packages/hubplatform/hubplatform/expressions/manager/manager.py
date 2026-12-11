@@ -17,6 +17,7 @@ from ..syntax import Call, StringWithCalls, call_decoder
 from ..traits import Trait, TraitsContainer
 from .category import ExpressionsCategoryNode
 from .envelope import ExpressionEnvelope
+from .situation import SituationsGraph
 from ..fragments import Fragment, EvaluatedPart, fragment_to_text
 from ..definition import (
     Expression,
@@ -88,10 +89,15 @@ class ExpressionsManager:
         self._router = ExpressionsManagerRouter(name='hubplatform_expressions.root')
         self._dispatcher = ExpressionsManagerDispatcher(router=self._router, event_context=context)
         self._categories_tree = ExpressionsCategoryNode(category_id='root', root=True)
+        self._situations_graph = SituationsGraph()
 
     @property
     def traits_provider(self) -> HandlerManagerAnyType:
         return self._router.trait
+
+    @property
+    def situations_graph(self) -> SituationsGraph:
+        return self._situations_graph
 
     @property
     def call_keys(self) -> tuple[str, ...]:
@@ -104,7 +110,8 @@ class ExpressionsManager:
         self,
         expression: Expression | ExpressionDefinition,
         call_key: str,
-        category: Sequence[str] = (),
+        category: tuple[str, ...] | list[str] = (),
+        situation: str | None = None,
     ) -> None:
         definition = extract_expression_definition(expression)
         registered = self._expressions.setdefault(call_key, {})
@@ -118,15 +125,21 @@ class ExpressionsManager:
             expression=definition,
             call_key=call_key,
             category=self._categories_tree.create_subcategory(category) if category else None,
+            situation=(
+                self._situations_graph.create_situation(situation)
+                if situation is not None
+                else self._situations_graph.root
+            ),
         )
 
     def register[T: Expression | ExpressionDefinition](
         self,
         *,
         call_key: str,
+        situation: str | None = None,
     ) -> Callable[[T], T]:
         def inner(expr: T) -> T:
-            self.add_expression(expression=expr, call_key=call_key)
+            self.add_expression(expression=expr, call_key=call_key, situation=situation)
             return expr
 
         return inner

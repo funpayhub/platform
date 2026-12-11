@@ -161,6 +161,18 @@ class SituationsGraph:
 
         self._nodes: dict[str, SituationNode] = {self._root_node.id: self._root_node}
 
+    @property
+    def root(self) -> SituationNode:
+        return self._root_node
+
+    def create_situation(self, situation_id: str) -> SituationNode:
+        if not isinstance(situation_id, str):
+            raise TypeError(f'Situation ID must be a string, not {type(situation_id)}.')
+        node = self._nodes.get(situation_id)
+        if node is None:
+            node = self._create_placeholder(situation_id)
+        return node
+
     def define_situation(
         self,
         situation_id: str,
