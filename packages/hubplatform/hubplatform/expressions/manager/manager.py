@@ -100,6 +100,10 @@ class ExpressionsManager:
         return self._situations_graph
 
     @property
+    def categories_tree(self) -> ExpressionsCategoryNode:
+        return self._categories_tree
+
+    @property
     def call_keys(self) -> tuple[str, ...]:
         return tuple(self._expressions)
 
@@ -136,10 +140,16 @@ class ExpressionsManager:
         self,
         *,
         call_key: str,
+        category: tuple[str, ...] | list[str] = (),
         situation: str | None = None,
     ) -> Callable[[T], T]:
         def inner(expr: T) -> T:
-            self.add_expression(expression=expr, call_key=call_key, situation=situation)
+            self.add_expression(
+                expression=expr,
+                call_key=call_key,
+                category=category,
+                situation=situation,
+            )
             return expr
 
         return inner
