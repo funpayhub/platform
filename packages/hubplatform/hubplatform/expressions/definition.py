@@ -42,6 +42,33 @@ type Expression = ExpressionProto[Any] | type[ExpressionProto[Any]]
 
 
 class ExpressionDefinition:
+    """An expression with its docs and the trait types it requires.
+
+    Can be created directly or via :func:`expression` decorator.
+
+    :param call: A callable object, that evaluates an expression. Either:
+
+        - an async function. It is called with the
+          :class:`~hubplatform.expressions.traits.TraitsContainer` as the first argument,
+          then with the arguments passed by the user:
+          ``$round(2.5, 1)`` calls ``round(traits_container, 2.5, 1)``.
+          A result then converts to string using `str()`, unless it is an instance
+          of :class:`Fragment`.
+        - a class with an async ``__call__`` method and, optionally, an async ``render``
+          method. It is instantiated on every call with the user-passed arguments passed to
+          ``__init__``, then ``__call__(traits_container)`` returns the value and
+          ``render(traits_container, value)``, if defined, turns it into a string.
+          Without ``render`` method, the result of ``__call__`` converts to string using `str()`,
+          unless it is an instance of :class:`Fragment`.
+
+        Both can also request objects from the manager's context by parameter name.
+
+    :param docs: Expression documentation.
+        Must be an instance of :class:`~hubplatform.expressions.docs.ExpressionDocs`.
+    :param requirements: Trait types an expression requires. Redundant requirements,
+        which are base classes of other required traits, are dropped.
+    """
+
     def __init__(
         self,
         call: Expression,
@@ -81,14 +108,17 @@ class ExpressionDefinition:
 
     @property
     def call(self) -> Expression:
+        """An original callable object, that evaluates an expression."""
         return self._call
 
     @property
     def docs(self) -> ExpressionDocs:
+        """Expression documentation."""
         return self._docs
 
     @property
     def requirements(self) -> frozenset[type[Trait]]:
+        """Trait types the expression requires."""
         return self._requirements
 
     async def execute(
@@ -98,8 +128,18 @@ class ExpressionDefinition:
         traits: TraitsContainer,
         di: Mapping[str, Any],
     ) -> ExpressionCallResult:
-        """Calls the expression once and returns its raw result. The expression receives
-        ``traits`` as its first argument."""
+        """Calls the expression once and returns its raw result as :class:`ExpressionCallResult`.
+
+        The result is not rendered yet: render it with :meth:`ExpressionCallResult.render`.
+
+        :param args: Positional arguments of the call, e.g. ``(2.5, 1)`` for ``$round(2.5, 1)``.
+        :param kwargs: Keyword arguments of the call, e.g. ``{'digits': 1}`` for
+            ``$round(2.5, digits=1)``.
+        :param traits: Traits container. It is passed to the expression and kept in the
+            result for its renderer.
+        :param di: Objects the expression can request by parameter name.
+        :return: The value returned by the expression, wrapped with :class:`ExpressionCallResult`.
+        """
         instance: Any = None
         if self._is_class and self._wrapped_init is not None:
             instance = object.__new__(self.call)  # type: ignore[arg-type]
@@ -128,8 +168,12 @@ class ExpressionDefinition:
     ) -> Any:
         return await wrapped_renderer(args=[instance, traits, value], data=di, to_thread=False)
 
-    def check_requirements(self, *traits: Trait) -> bool:
-        trait_types = set(type(trait) for trait in traits)
+    def check_requirements(self, *traits: Trait | type[Trait]) -> bool:
+        """Checks whether passed traits or trait types satisfy the expression requirements.
+
+        :param traits: :class:`~hubplatform.expressions.traits.Trait` instances or subclasses.
+        """
+        trait_types = set(trait if isinstance(trait, type) else type(trait) for trait in traits)
         for req in self.requirements:
             for trait_type in trait_types:
                 if issubclass(trait_type, req):
@@ -145,6 +189,19 @@ class ExpressionDefinition:
         )
 
     def is_more_specific(self, other: ExpressionDefinition) -> bool:
+        """Checks whether this expression's requirements are more specific than ``other``'s.
+
+        They are more specific if every requirement of ``other`` is matched by a requirement
+        of this expression, by the same trait or a subclass of it, and not the other way
+        around. For example, ``{UserTrait}`` is more specific than ``{}``, and
+        ``{UserTrait, OrderTrait}`` and ``{PremiumUserTrait}`` are more specific than
+        ``{UserTrait}``, if ``PremiumUserTrait`` is a subclass of ``UserTrait``.
+
+        :param other: The expression to compare with.
+        :return: ``True`` if this expression is more specific. ``False`` if ``other`` is,
+            if their requirements are equal, or if they can't be compared, such as
+            ``{UserTrait}`` and ``{OrderTrait}``.
+        """
         return self._covers(other) and not other._covers(self)
 
 
@@ -157,7 +214,7 @@ Must return a string or a ``Fragment``.
 
 @dataclass(frozen=True, slots=True)
 class ExpressionCallResult:
-    """Raw result of one expression call, with the renderer of the expression that made it."""
+    """Raw result of an expression call with its renderer and traits container."""
 
     value: Any
     """The value returned by the expression."""
@@ -193,10 +250,33 @@ def expression[T: Expression](
     *requires: type[Trait],
     docs: ExpressionDocs | None = None,
 ) -> Callable[[T], T]:
+    """Makes a function or class an expression.
+
+    Creates an :class:`ExpressionDefinition` and stores it in the
+    ``__hubplatform_expression_definition__`` attribute of the decorated object, where
+    :func:`extract_expression_definition` finds it. The object itself is not changed
+    otherwise.
+
+    Example::
+
+        @expression(UserTrait, docs=ExpressionDocs(name='Имя', overview='Имя пользователя'))
+        async def username(traits: TraitsContainer) -> str:
+            return traits[UserTrait].username
+
+
+        @expression(UserTrait, docs=ExpressionDocs(name='ID', overview='ID пользователя')
+        class UserID:
+            async def __call__(self, traits: TraitsContainer) -> str:
+                return str(traits[UserTrait].id)
+
+    :param requires: Trait types the expression requires.
+    :param docs: Documentation of the expression. If ``None``, uses a placeholder.
+    """
+
     def inner(expression_obj: T) -> T:
         definition = ExpressionDefinition(
             call=expression_obj,
-            requirements=set(requires),
+            requirements=frozenset(requires),
             docs=docs if docs is not None else ExpressionDocs(name='No docs', overview='No docs'),
         )
         setattr(expression_obj, '__hubplatform_expression_definition__', definition)
@@ -206,6 +286,16 @@ def expression[T: Expression](
 
 
 def extract_expression_definition(obj: object) -> ExpressionDefinition:
+    """Returns the expression definition of an object.
+
+    Accepts either an :class:`ExpressionDefinition`, which is returned as is, or an object
+    decorated with :func:`expression`, whose stored definition is returned.
+
+    :param obj: A definition or a decorated function or class.
+    :return: The definition.
+    :raises ValueError: If ``obj`` is neither a definition nor decorated with
+        :func:`expression`.
+    """
     if isinstance(obj, ExpressionDefinition):
         return obj
     definition = getattr(obj, '__hubplatform_expression_definition__', None)
