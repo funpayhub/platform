@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 class Trait:
     """Traits base class."""
+
     pass
 
 
