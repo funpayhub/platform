@@ -4,25 +4,35 @@
 Expressions allow embedding evaluated values in string literals.
 
 ## Syntax
-- Expressions can be embedded in strings using the `$` syntax: `$expression`.
-- An expression name may contain only ASCII letters, digits and `_`. Unlike Python identifiers, it may
-  start with a digit: `$1st_place` and `$5` are the expressions named `1st_place` and `5`.
-  Example: `$expression1()`.
-- An expression name ends at the first character that is not an ASCII letter, digit or `_`
-  (i.e. not in `[a-zA-Z0-9_]`). That character is not part of the expression:
+### General
+- An expression is written as `$` followed by its name and, optionally, arguments list: `$expression`, `$expression()`.
+
+### Expression names
+- An expression name must immediately follow `$`, with no whitespaces in between.
+  `$ expression` is an expression without name, followed by text ` expression`, and an expression
+  without a name is a syntax error.
+- An expression name must contain only ASCII letters, digits and `_` (`[a-zA-Z0-9_]+`). 
+  A name may start with any allowed character, including a digit or _.
+  A name made only of digits is also valid: $5 is the expression named 5.
+- An expression name ends at the first character that is not allowed in it (i.e., not in `[a-zA-Z0-9_]`). 
+  That character is not part of the expression and is not a syntax error:
   `Hello, $username!` is the `$username` expression followed by the text `!`.
+
+### Expression arguments
 - Expressions can accept arguments enclosed in parentheses `()`:
   `$expression(1, 123.321, "some_string", flag=true)`.
-  Arguments must be separated by a comma (`,`). Trailing commas are not allowed.
-- The opening `(` of the argument list must immediately follow the expression name.
-  No whitespace is allowed between them: `$expression (1)` is the `$expression` expression
-  without arguments, followed by the text ` (1)`.
-- `$expression` and `$expression()` are equivalent.
+  Arguments must be separated by a comma (`,`). 
+  Trailing commas are not allowed. The Arguments list can be empty.
+- The opening `(` of the argument list must immediately follow the expression name, with no whitespaces in between.
+  `$expression (1)` is an expression with name `expression` followed by text ` (1)`.
+- `$expression` and `$expression()` are equivalent. 
+- An empty argument list lets you put text immediately after an expression when that text would otherwise be parsed as part of the expression name:
+  - `Your balance is $balanceusd` looks for an expression named `balanceusd`.
+  - `Your balance is $balance()usd` calls the expression `balance` and puts `usd` immediately after its result.
 - Arguments can be positional or keyword (`name=value`):
   - A keyword argument name can be any valid Python identifier (`str.isidentifier()`) except a Python
     keyword (`keyword.iskeyword()`: `class`, `if`, `None`, ...). Unlike expression names, it may contain
-    non-ASCII letters, and it cannot start with a digit. Names that are not reserved keywords are
-    allowed, including `match`, `type`, `print`, `true` and `null`.
+    non-ASCII letters, and it cannot start with a digit.
   - A keyword argument name is normalized to Unicode NFKC before it is checked, the same way Python
     normalizes identifiers in source code, and the expression receives the normalized name. For example,
     `ℌ=1` is passed as `H=1`, and the fullwidth `ｉｆ=1` becomes `if`, which is a keyword and a syntax
@@ -30,7 +40,7 @@ Expressions allow embedding evaluated values in string literals.
   - A keyword argument value can be of any supported type, including another expression call.
   - Positional arguments must come before keyword arguments, and a keyword name
     must not be repeated. Names are compared after normalization: `ℌ=1, H=2` is a duplicate.
-- Inside an argument list, whitespace around separators and brackets is allowed and is not part of the values:
+- Inside an argument list, whitespace between values and separators / brackets is allowed and is not part of the values:
   `$expression( a , b )` is the same as `$expression(a,b)`. Whitespace inside an unquoted
   string is kept: `$expression(hello world)` receives `hello world`. To keep leading or
   trailing whitespace, enclose the string in double quotes: `" a "`.
@@ -39,8 +49,6 @@ Expressions allow embedding evaluated values in string literals.
   but is passed directly to the receiving expression.
 - The result of an expression is inserted into the text as-is and is never parsed again:
   a `$` in the result is neither an expression nor an escape.
-- To separate an expression from text that starts with a name character (`[a-zA-Z0-9_]`),
-  use an empty argument list: `Order status: $order_status()ed.`
 
 ### Escaping
 - A literal `$` in text must always be escaped as `$$`: `Price: $$5` is rendered as `Price: $5`.
@@ -58,59 +66,56 @@ Expressions allow embedding evaluated values in string literals.
 Expressions can accept values of any type, including values returned by other expressions.
 However, the syntax for passing arguments directly is defined only for the following types:
 
-- **Integers**: an optional leading `-` followed by digits, without leading zeros
-  (regex: `-?(0|[1-9][0-9]*)`).
-  Examples: `0`, `123`, `-5`.
-- **Floats**: an optional leading `-`, an integer part without leading zeros, and a fractional part,
-  an exponent, or both. The fractional part is a decimal point (`.`) followed by at least one digit.
-  The exponent is `e` or `E`, an optional sign (`+` or `-`) and at least one digit
-  (regex: `-?(0|[1-9][0-9]*)(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)`).
-  Examples: `123.321`, `-0.5`, `10.0`, `1e5`, `1.5E3`, `1e+16`, `1e-07`.
-- Any other numeric-looking value is a string, not a number: for example `007`, `01e5`, `1.`, `.5`,
-  `1.e5`, `.5e1`, `1e`, `1e+`, `+1`, `NaN`, `Infinity` and `-Infinity` are all strings.
+- **Integers**: an optional leading `-` followed by digits, without leading zeros (`-?(0|[1-9][0-9]*)`), e.g., `0`, `123`, `-5`.
+
+- **Floats**
+  - an optional leading `-`, an integer part without leading zeros, and a fractional part,
+    an exponent, or both. The fractional part is a decimal point (`.`) followed by at least one digit.
+    The exponent is `e` or `E`, an optional sign (`+` or `-`) and at least one digit. 
+  - Regexp: (`-?(0|[1-9][0-9]*)(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)`). 
+  - Examples: `123.321`, `-0.5`, `10.0`, `1e5`, `1.5E3`, `1e+16`, `1e-07`. 
+  - Any other numeric-looking value is a string, not a number: for example 
+    `007`, `01e5`, `1.`, `.5`, `1.e5`, `.5e1`, `1e`, `1e+`, `+1`, are all strings.
+    
 - **Booleans**: `true` or `false`, case-sensitive.
-- **Null**: `null`, case-sensitive (as in JSON).
-- **Strings**: can be written without quotes if they contain no characters from the set
-  `[](){}:=,$\"`. Whitespace inside an unquoted string is allowed and kept, but leading and
-  trailing whitespace is ignored: `$expression( two words )` receives `two words`.
-  Strings that contain characters from the set above, are empty, or have leading or
-  trailing whitespace must be enclosed in double quotes (`"`).
-  A quoted string follows JSON string syntax. A backslash starts an escape sequence, and only
-  these are valid: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`. Any other
-  backslash sequence is a syntax error, so a literal backslash must be doubled: `"C:\\path"`.
-  Raw control characters (U+0000 to U+001F, including a newline and a tab) are allowed inside
-  quotes and are kept as-is; `\n`, `\t` and so on are equivalent. Escape sequences are not processed
-  in unquoted strings, where a backslash is simply not allowed.
-  If an unquoted value (with its leading and trailing whitespace removed) matches the syntax of
-  another supported type, it is interpreted as that type.
-  For example, `123` is interpreted as an integer, not a string. To represent it as a string, write `"123"`.
-  The same applies to `true`, `false` and `null`.
-  Examples: `some_string`, `"quoted string"`.
-- **Sequences**: written using square brackets `[]`. An empty sequence `[]` is allowed.
-  Can contain values of any supported type, including nested sequences, mappings and other expression calls.
-  Values must be separated by a comma. Trailing commas are not allowed.
-  Example: `[123, "123", [nested, list], [[true, false]]]`
-- **Mappings**: written using braces `{}`. An empty mapping `{}` is allowed.
-  Key-value pairs must be separated with `:`, pairs with a comma. Trailing commas are not allowed.
-  Keys can be a value of any supported type, including sequences, mappings and expression calls,
-  because a decoded sequence is a tuple, a decoded mapping is a `frozendict`, and a call is immutable,
-  so all of them are hashable. A key written with such a value can contain only values that are
-  hashable too, and that is always the case for the syntax above: for example,
-  `{[1, 2]: a, {x: [3]}: b, $call(1): c}`.
-  Duplicate keys are not allowed and cause a parsing error.
-  Keys are compared the same way as Python `dict` keys: values that are equal in Python are the
-  same key. In particular, `1`, `1.0` and `true` are equal, as are `0`, `0.0` and `false`.
-  So `{1: a, true: b}` and `{0: a, 0.0: b}` are duplicate-key errors, while `{1: a, "1": b}` is valid,
-  because the string `"1"` is not equal to the integer `1`.
-  The same rule applies to keys that are sequences and mappings, compared element by element:
-  `{[1]: a, [true]: b}` and `{{1: x}: a, {true: x}: b}` are duplicate-key errors, `{[]: a, {}: b}` is valid
-  because an empty sequence is not equal to an empty mapping, and so are `{[1]: a, [[1]]: b}` and
-  `{[1]: a, ["1"]: b}`.
-  Calls are compared by their written form, the name and the arguments, and duplicates are detected
-  while parsing, before any expression is evaluated: `{$a: x, $a(): y}` is a duplicate-key error
-  (`$a` and `$a()` are the same call), and `{$a(1): x, $a(2): y}` is valid.
-  Values can be of any supported type, including nested sequences, mappings and other expression calls.
-  Example: `{some_key: 123, 1000: {another: mapping}, "some call": $other_expression(123, arg2)}`
+
+- **Null**: `null`, case-sensitive.
+
+- **Strings**
+  - Strings can be written without quotes if they contain no characters from the set
+    `[](){}:=,$\"`. 
+  - Whitespace inside an unquoted string is allowed and kept, but leading and
+    trailing whitespace is ignored: `$expression( two words )` receives `two words`. 
+  - Strings that contain characters from the set above, are empty, or have leading or
+    trailing whitespace must be enclosed in double quotes (`"`). 
+  - A quoted string follows JSON string syntax. A backslash starts an escape sequence, and only
+    these are valid: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX`. Any other
+    backslash sequence is a syntax error, so a literal backslash must be doubled: `"C:\\path"`.
+    Raw control characters (U+0000 to U+001F, including a newline and a tab) are allowed inside
+    quotes and are kept as-is; `\n`, `\t` and so on are equivalent. Escape sequences are not processed
+    in unquoted strings, where a backslash is simply not allowed. 
+  - If an unquoted value (with its leading and trailing whitespace removed) matches the syntax of
+    another supported type, it is interpreted as that type.
+    For example, `123` is interpreted as an integer, not a string. To represent it as a string, write `"123"`.
+    The same applies to `true`, `false` and `null`.
+    Examples: `some_string`, `"quoted string"`.
+
+- **Sequences**
+  - Sequences are written using square brackets `[]`. An empty sequence `[]` is allowed. 
+  - A sequence can contain values of any supported type, including nested sequences, mappings and
+    expression calls. 
+    Expression calls inside a sequence are evaluated, and their results become items of the sequence. 
+  - Values must be separated by commas. Trailing commas are not allowed. 
+  - Example: `[123, "123", [nested, list], [[true, false]]]`
+- **Mappings**
+  - Mapping written using braces `{}`. An empty mapping `{}` is allowed. 
+  - Key-value pairs must be separated with `:`, pairs with a comma. Trailing commas are not allowed.
+    Keys can be a value of any supported type, including sequences, mappings and expression calls.
+  - Expression calls in mapping values are evaluated. Expression calls in keys are not evaluated:
+    the expression receives the call itself as a key, not its result. 
+  - Duplicate keys are not allowed and cause a parsing error. Keys are compared the same way as Python `dict` keys.
+  - Calls are compared by their written form, the name and the arguments: `{$a: x, $a(): y}` is a duplicate-key error, 
+    and `{$a(1): x, $a(2): y}` is valid.
 
 ## Implementation
 
